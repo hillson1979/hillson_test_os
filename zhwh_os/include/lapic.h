@@ -12,3 +12,5 @@ uint32_t cpu_id(void);
 /** @brief Local APIC ID Register (read-only). */
 #define APIC_ID         0x0020
 #define INVALID_CPU_ID 255
+struct rtcdate;
+void cmostime(struct rtcdate *r);

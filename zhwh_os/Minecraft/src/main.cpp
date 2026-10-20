@@ -1,6 +1,7 @@
 #include "minecraft/world.hpp"
 #include "minecraft/mesh.hpp"
 #include "GL/gl.h"
+#include "graphics_trace.h"
 extern "C" {
 #include "../user/libuser.h"
 }
@@ -20,21 +21,43 @@ int main() {
                          v.color, v.u, v.v};
   }
   glClearColor(0.10f, 0.25f, 0.55f, 1.0f);
+  glViewport(0, 0, 1024, 768);
   glEnable(GL_DEPTH_TEST);
   glMatrixMode(GL_PROJECTION); glLoadIdentity(); glPerspectiveFixed(420);
   glMatrixMode(GL_MODELVIEW); glLoadIdentity();
   int frame = 0;
+  unsigned int fpsEpoch = time_seconds();
+  int fpsFrames = 0;
+  unsigned int clearCost=0, drawCost=0, presentCost=0, yieldCost=0;
+  printf("[mc] demo started, vertices=%d\n", count);
   while (1) {
+    unsigned int start = graphics_trace_clock();
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glSetRotationStep(frame >> 2);
-    for (int offset = 0; offset < count; offset += 36) {
+    unsigned int cleared = graphics_trace_clock();
+    glPrepareFrame3D(frame >> 2);
+    for (int offset = 0; offset < count; offset += GL_MAX_BATCH_VERTICES) {
       int batch = count - offset;
-      if (batch > 36) batch = 36;
+      if (batch > GL_MAX_BATCH_VERTICES) batch = GL_MAX_BATCH_VERTICES;
       glDrawTriangles3D(vertices + offset, batch);
     }
+    unsigned int drawn = graphics_trace_clock();
     if (glPresent() != 0) return -1;
+    unsigned int presented = graphics_trace_clock();
     yield();
+    unsigned int finished = graphics_trace_clock();
+    clearCost += cleared-start; drawCost += drawn-cleared;
+    presentCost += presented-drawn; yieldCost += finished-presented;
     ++frame;
+    ++fpsFrames;
+    unsigned int now = time_seconds();
+    if (now != fpsEpoch) {
+      printf("[mc-perf] frames=%d elapsed_s=%u vertices=%d avg_kcycles clear=%u draw=%u present=%u yield=%u\n",
+             fpsFrames, now-fpsEpoch, count, clearCost/fpsFrames,
+             drawCost/fpsFrames, presentCost/fpsFrames, yieldCost/fpsFrames);
+      fpsEpoch = now;
+      fpsFrames = 0;
+      clearCost=drawCost=presentCost=yieldCost=0;
+    }
   }
   return 0;
 }

@@ -5,7 +5,7 @@ typedef unsigned int mc_size_t;
 
 namespace minecraft {
 
-enum class Block : mc_uint8_t { Air = 0, Grass, Dirt, Stone };
+enum class Block : mc_uint8_t { Air = 0, Grass, Dirt, Stone, Wood, Leaves };
 
 inline constexpr int kChunkSize = 16;
 inline constexpr int kChunkHeight = 64;

@@ -804,6 +804,12 @@ void *sbrk(int increment) {
     return ret;
 }
 
+unsigned int time_seconds(void) {
+    unsigned int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret) : "a"(89) : "memory", "cc");
+    return ret;
+}
+
 int lsdisk(const char *path, char *buf, int max) {
     int ret;
     __asm__ volatile (

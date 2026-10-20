@@ -35,6 +35,9 @@ static void rtl8188eu_log_reset_color(void)
  * definitions in this translation unit. */
 static int rtl8188eu_read16(struct usb_dev_t *usb, uint16_t reg,
                             uint16_t *value);
+static void rtl8188eu_dump_bytes(const char *label, const uint8_t *data,
+                                 unsigned int length);
+static void rtl8188eu_log_tx_state(struct usb_dev_t *usb, const char *tag);
 
 #define RTL8188EU_USB_REQ_REGS  0x05
 #define RTL8188EU_USB_REQ_READ  0xC0
@@ -1435,9 +1438,31 @@ static int rtl8188eu_send_eapol_response(uint16_t key_info,
     packet_length = rtl8188eu_wrap_data_frame(
         packet, sizeof(packet), rtl8188eu_connect_bssid, 0x888e,
         eapol, 4 + eapol_length, 0);
-    if (!packet_length || rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out,
-                                              packet, packet_length) < 0)
+    if (!packet_length)
         return -EIO;
+    usb_printk("rtl8188eu: EAPOL TX frame key_info=%04x data=%u "
+               "replay=", key_info, key_data_length);
+    for (i = 0; i < 8; i++)
+        usb_printk("%02x", replay[i]);
+    usb_printk(" DA=%02x:%02x:%02x:%02x:%02x:%02x "
+               "SA=%02x:%02x:%02x:%02x:%02x:%02x len=%u\n",
+               rtl8188eu_connect_bssid[0], rtl8188eu_connect_bssid[1],
+               rtl8188eu_connect_bssid[2], rtl8188eu_connect_bssid[3],
+               rtl8188eu_connect_bssid[4], rtl8188eu_connect_bssid[5],
+               rtl8188eu.mac_addr[0], rtl8188eu.mac_addr[1],
+               rtl8188eu.mac_addr[2], rtl8188eu.mac_addr[3],
+               rtl8188eu.mac_addr[4], rtl8188eu.mac_addr[5], packet_length);
+    rtl8188eu_dump_bytes("EAPOL TX raw", packet + RTL8188EU_TX_DESC_SIZE,
+                         packet_length - RTL8188EU_TX_DESC_SIZE);
+    {
+        int tx_ret = rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out,
+                                        packet, packet_length);
+        usb_printk("rtl8188eu: EAPOL TX bulk result=%d actual=%u\n",
+                   tx_ret, packet_length);
+        rtl8188eu_log_tx_state(rtl8188eu.usb, "after-EAPOL-TX");
+        if (tx_ret < 0)
+            return -EIO;
+    }
     usb_printk("rtl8188eu: sent EAPOL-Key response key_info=%04x data=%u\n",
                key_info, key_data_length);
     return 0;
@@ -4544,6 +4569,15 @@ connect_failed:
                    rtl8188eu_auth_status);
         rtl8188eu_log_reset_color();
     }
+    /* A failed attempt may already have caused the AP to create STA state,
+     * even when we never received the Authentication Response.  Notify the
+     * selected AP before tearing down the local MAC/RX state. */
+    if (rtl8188eu_connection_binding_valid()) {
+        usb_printk("rtl8188eu: connect cleanup send deauth status=%d "
+                   "associated=%u\n", rtl8188eu_auth_status,
+                   rtl8188eu.associated);
+        rtl8188eu_send_deauth_for_reset();
+    }
     /* Do not issue more WiFi control transfers on the shared controller
      * while handing ownership back to MSC. */
     if (rtl8188eu_stop_rx() < 0)
@@ -4553,6 +4587,11 @@ connect_failed:
         if (rtl8188eu_stop_rx() < 0)
             usb_printk("rtl8188eu: connect cleanup RX stop failed\n");
     }
+    rtl8188eu_quiesce_radio();
+    rtl8188eu_clear_connection_context();
+    rtl8188eu_auth_status = -1;
+    rtl8188eu_assoc_status = -1;
+    rtl8188eu_auth_tx_started = 0;
     rtl8188eu.wifi_state = RTL8188EU_WIFI_FAILED;
     rtl8188eu.last_error = -EIO;
     return rtl8188eu.last_error;

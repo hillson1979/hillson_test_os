@@ -7,6 +7,7 @@
 #include "highmem_mapping.h"
 #include "page.h"
 #include "lapic.h"
+#include "date.h"
 #include "net.h"
 #include "font8x8.h"
 #include "pci.h"
@@ -18,6 +19,13 @@
 #include "usb_display.h"
 #include "mm/user_vm.h"
 #include <kernel/rtl8188eu_wifi.h>
+
+static uint32_t graph_trace_clock(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi) : : "memory");
+    return (lo >> 10) | (hi << 22);
+}
 
 #define SYS_USB_INIT 83
 #define SYS_USB_LOG_SAVE 84
@@ -140,9 +148,14 @@ typedef struct trapframe {
 
 /*  copy_from_user */
 int copy_from_user(void *dst_ptr, const void *src_ptr, uint32_t n) {
-    char *dst = (char *)dst_ptr;
-    const char *src = (const char *)src_ptr;
-    // ????????????????????????????????????
+    uint8_t *dst = (uint8_t *)dst_ptr;
+    const uint8_t *src = (const uint8_t *)src_ptr;
+    uint32_t words = n >> 2;
+    __asm__ volatile ("cld; rep movsl"
+                      : "+D"(dst), "+S"(src), "+c"(words)
+                      :
+                      : "memory");
+    n &= 3u;
     for (uint32_t i = 0; i < n; ++i) dst[i] = src[i];
     return 0;
 }
@@ -292,6 +305,7 @@ static void sys_exit(int code) {
 #define SYS_READ 22
 #define SYS_LSEEK 23
 #define SYS_SBRK 24
+#define SYS_GET_TIME 89
 #define SYS_EXECV 41
 #define SYS_SPAWN 63
 #define SYS_LS_DISK 79  // list local disk directory
@@ -309,6 +323,12 @@ void syscall_dispatch(struct trapframe *tf) {
     uint32_t arg3 = tf->edx;
 
     switch (num) {
+        case SYS_GET_TIME: {
+            struct rtcdate now;
+            cmostime(&now);
+            tf->eax = now.hour * 3600u + now.minute * 60u + now.second;
+            break;
+        }
         case SYS_PRINTF: {
             // CPU:pushf/popfEFLAGS.AC
             const char *user_fmt = (const char*)arg1;
@@ -1969,21 +1989,54 @@ void syscall_dispatch(struct trapframe *tf) {
             break;
         }
         case SYS_GRAPH_PRESENT: {
+            static uint32_t graph_frames = 0;
+            static uint32_t graph_total = 0;
+            static uint32_t graph_epoch = 0;
+            static uint32_t graph_copy_units = 0;
+            static uint32_t graph_copy_max = 0;
             const uint8_t *src = (const uint8_t*)tf->ebx;
             uint32_t width = tf->ecx, height = tf->edx, src_pitch = tf->esi;
             extern int vbe_is_available(void);
             extern void vbe_get_resolution(uint16_t*, uint16_t*);
             extern uint16_t vbe_get_pitch(void);
-            uint16_t fb_width, fb_height; uint32_t y, row_bytes;
+            uint16_t fb_width, fb_height; uint32_t y, row_bytes, copy_start, copy_units;
             uint8_t *dst = (uint8_t*)0xF0000000u;
             if (!src || !vbe_is_available() || !width || !height ||
                 src_pitch < width * 4u) { tf->eax = -1; break; }
             vbe_get_resolution(&fb_width, &fb_height);
             if (width > fb_width || height > fb_height) { tf->eax = -1; break; }
             row_bytes = width * 4u;
-            for (y = 0; y < height; ++y) {
-                if (copy_from_user(dst + y * vbe_get_pitch(), src + y * src_pitch,
-                                   row_bytes) != 0) { tf->eax = -1; goto graph_present_done; }
+            copy_start = graph_trace_clock();
+            if (src_pitch == vbe_get_pitch()) {
+                if (copy_from_user(dst, src, row_bytes * height) != 0) {
+                    tf->eax = -1; goto graph_present_done;
+                }
+            } else {
+                for (y = 0; y < height; ++y) {
+                    if (copy_from_user(dst + y * vbe_get_pitch(), src + y * src_pitch,
+                                       row_bytes) != 0) { tf->eax = -1; goto graph_present_done; }
+                }
+            }
+            copy_units = graph_trace_clock() - copy_start;
+            graph_copy_units += copy_units;
+            if (copy_units > graph_copy_max) graph_copy_max = copy_units;
+            graph_frames++;
+            graph_total++;
+            {
+                struct rtcdate now;
+                cmostime(&now);
+                uint32_t seconds = now.hour * 3600u + now.minute * 60u + now.second;
+                if (graph_epoch == 0) graph_epoch = seconds;
+                if (seconds != graph_epoch) {
+                    printf("[graph-fps] frames=%u per-second, total=%u copy_avg_kcycles=%u copy_max_kcycles=%u bytes_per_frame=%u\n",
+                           graph_frames, graph_total,
+                           graph_copy_units / graph_frames, graph_copy_max,
+                           row_bytes * height);
+                    graph_frames = 0;
+                    graph_copy_units = 0;
+                    graph_copy_max = 0;
+                    graph_epoch = seconds;
+                }
             }
             tf->eax = 0;
         graph_present_done:
