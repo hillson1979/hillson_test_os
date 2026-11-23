@@ -82,6 +82,8 @@ C_SOURCES += net/rtl8188eu_wifi/rtl8188eu_usb.c  # RTL8188EUS USB WiFi
 C_SOURCES += net/rtl8188eu_wifi/wpa2_crypto.c # WPA2-PSK crypto primitives
 C_SOURCES += net/rtl8188eu_wifi/rtl8188eufw.c  # RTL8188EUS firmware
 C_SOURCES += net/rtl8188eu_wifi/rtl8188eu_tables.c # RTL8188E PHY/AGC/RF tables
+C_SOURCES += net/aic8800dc_wifi/aic8800dc_usb.c # AIC8800DC USB WiFi bring-up stub
+C_SOURCES += net/aic8800dc_wifi/aic8800dc_firmware.c # AIC8800DC firmware VFS loader
 C_SOURCES += net/wifi/ieee80211.c  # 添加 802.11 帧处理
 # Intel WiFi 固件（小型占位固件，真实固件由用户态加载）
 C_SOURCES += net/wifi/firmware/intel/iwlwifi-6000g2a.c
@@ -108,7 +110,7 @@ OFFSET_GEN = gen_asm_offsets
 OFFSET_HEADER = task_offsets.s
 
 # 默认目标（依赖自动生成的偏移量文件）
-all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop
+all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop lvglanet
 
 opengl-test:
 	+$(MAKE) -C opengl gl_test.elf
@@ -151,6 +153,10 @@ gen-offsets: $(OFFSET_HEADER)
 desktop:
 	+$(MAKE) -C hillsonOs_desktop
 
+# Build the LVGL user-space desktop test application.
+lvglanet:
+	+$(MAKE) -C test lvglanet.elf
+
 $(TARGET): $(OBJECTS) linker/os.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 	@echo "Linked: $@"
@@ -181,10 +187,11 @@ clean:
 	+$(MAKE) -C hillsonOs_desktop clean
 	+$(MAKE) -C opengl clean
 	+$(MAKE) -C Minecraft clean
+	+$(MAKE) -C test clean
 	rm -f $(OBJECTS) $(TARGET) $(RAW_TARGET) *.o *~ *.map *.iso $(OFFSETcalc) $(OFFSET_GEN) $(OFFSET_HEADER)
 	@echo "Cleaned object files and binaries"
 
-.PHONY: all desktop graph-objects opengl-test clean help
+.PHONY: all desktop lvglanet graph-objects opengl-test clean help
 
 help:
 	@echo "可用目标:"

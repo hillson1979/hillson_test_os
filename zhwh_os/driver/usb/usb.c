@@ -35,6 +35,7 @@
 #include <kernel/usb_hub.h>
 #include <kernel/usb_xhci.h>
 #include <kernel/rtl8188eu_wifi.h>
+#include <kernel/aic8800dc_wifi.h>
 #include <mm/kheap.h>
 
 extern void kernel_usb_status_line(const char *stage, const char *detail);
@@ -333,6 +334,7 @@ void usb_destroy_dev(struct usb_dev_t *dev)
     }
 
     rtl8188eu_usb_remove(dev);
+    aic8800dc_usb_remove(dev);
 
     // remove USB hub
     if(dev->class == 0x09)
@@ -1282,6 +1284,12 @@ int usb_setup_device(struct usb_dev_t *dev, unsigned int addr)
                 found = 1;
                 usb_printk("usb: RTL8188EUS wireless adapter detected\n");
                 res = rtl8188eu_usb_probe(iface);
+            }
+            else if(aic8800dc_usb_match(dev))
+            {
+                found = 1;
+                usb_printk("usb: AIC8800DC wireless adapter detected\n");
+                res = aic8800dc_usb_probe(iface);
             }
             else if(iface->desc.class == 0x08 && iface->desc.subclass == 0x06)   // MSD
             {

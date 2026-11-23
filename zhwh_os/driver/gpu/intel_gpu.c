@@ -78,15 +78,38 @@ void intel_gpu_probe(pci_dev_t **devices, unsigned int count)
             gpu_logf("[intel-gpu] device=%04x:%04x", dev->header.vendor_id,
                      dev->header.device_id);
             gpu_logf("[intel-gpu] command=%04x bus=%02x", command, dev->bus_id);
+            gpu_logf("[intel-gpu] revision=%02x class=%02x", dev->header.revision_id,
+                     dev->header.class);
+            gpu_logf("[intel-gpu] subsystem=%04x:%04x",
+                     dev->header.u.h00.subsys_vendor_id,
+                     dev->header.u.h00.subsys_id);
             kernel_usb_status_line("GPU", name);
             (void)intel_mmio_probe_device(dev);
             for (bar = 0; bar < 6; ++bar) {
                 uint32_t value = dev->header.u.h00.bar[bar];
+                uint32_t type;
                 if (!value) continue;
                 gpu_logf("[intel-gpu] BAR%u raw=%08x", bar, value);
-                if (!(value & 1u) && ((value >> 1) & 3u) == 2u && bar < 5)
+                if (value & 1u) {
+                    gpu_logf("[intel-gpu] BAR%u io-base=%04x", bar, value & ~3u);
+                    continue;
+                }
+                type = (value >> 1) & 3u;
+                if (type == 2u && bar < 5) {
+                    uint32_t high = dev->header.u.h00.bar[bar + 1];
+                    char line[96];
+                    extern int snprintf(char *, unsigned int, const char *, ...);
+                    snprintf(line, sizeof(line),
+                             "[intel-gpu] BAR%u 64bit base=%08x%08x prefetch=%u",
+                             bar, high, value & ~15u, (value >> 3) & 1u);
+                    gpu_log(line);
                     ++bar;
+                } else {
+                    gpu_logf("[intel-gpu] BAR%u 32bit base=%08x", bar,
+                             value & ~15u);
+                }
             }
+            gpu_log("[intel-gpu] BAR size probe skipped to avoid live BAR writes");
         }
         for (bar = 0; bar < 6; ++bar) {
             uint32_t value = dev->header.u.h00.bar[bar];

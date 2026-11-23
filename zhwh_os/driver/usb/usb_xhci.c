@@ -13,6 +13,7 @@
 #include <kernel/usb_hid.h>
 #include <kernel/usb_xhci.h>
 #include <kernel/rtl8188eu_wifi.h>
+#include <kernel/aic8800dc_wifi.h>
 
 #define XHCI_VERBOSE_TRACE 0
 #include <kernel/ata.h>
@@ -3894,7 +3895,8 @@ int xhci_probe_deferred_wifi(void)
             struct usb_dev_t *usb = xhci->slots[slot].usb;
             struct usb_interface_t *iface;
 
-            if (!usb || !rtl8188eu_usb_match(usb))
+            if (!usb || (!rtl8188eu_usb_match(usb) &&
+                         !aic8800dc_usb_match(usb)))
                 continue;
             for (iface = usb->interfaces; iface; iface = iface->next) {
                 if (!iface->endpoint_in || !iface->endpoint_out ||
@@ -3904,7 +3906,9 @@ int xhci_probe_deferred_wifi(void)
                     iface->endpoint_out->direction != USB_ENDPOINT_OUT)
                     continue;
                 xhci_wifi_probe_attempted = usb;
-                return rtl8188eu_usb_probe(iface);
+                if (rtl8188eu_usb_match(usb))
+                    return rtl8188eu_usb_probe(iface);
+                return aic8800dc_usb_probe(iface);
             }
         }
         xhci = xhci->next;
