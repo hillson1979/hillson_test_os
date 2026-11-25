@@ -199,31 +199,49 @@ static int aic8800dc_send_debug_request(const void *frame, uint32_t frame_size,
     int ret;
 
     ret = aic8800dc_usb_send_config_frame(frame, frame_size);
-    if (ret < 0)
+    if (ret < 0) {
+        usb_printk("aic8800dc: bulk OUT request id=0x%04x failed (%d)\n",
+                   confirmation_id - 1u, ret);
         return ret;
+    }
     response_capacity = aic8800dc_iface->endpoint_in->mps;
     if (!response_capacity || response_capacity > sizeof(response))
         return -EINVAL;
     ret = aic8800dc_usb_bulk_read(response, response_capacity);
-    if (ret < 0)
+    if (ret < 0) {
+        usb_printk("aic8800dc: bulk IN confirmation id=0x%04x failed (%d)\n",
+                   confirmation_id, ret);
         return ret;
+    }
     if (aic8800dc_parse_config_frame(response, (uint32_t)ret,
                                      AIC8800DC_USB_TYPE_CFG_CFM,
                                      &payload, &payload_size) < 0 &&
         aic8800dc_parse_config_frame(response, (uint32_t)ret,
                                      AIC8800DC_USB_TYPE_CFG_DATA_CFM,
                                      &payload, &payload_size) < 0)
+    {
+        usb_printk("aic8800dc: invalid confirmation frame id=0x%04x len=%d\n",
+                   confirmation_id, ret);
         return -EIO;
+    }
     if (payload_size < 8u ||
         ((const uint8_t *)payload)[0] != (uint8_t)confirmation_id ||
         ((const uint8_t *)payload)[1] != (uint8_t)(confirmation_id >> 8))
+    {
+        usb_printk("aic8800dc: confirmation mismatch expected=0x%04x len=%d\n",
+                   confirmation_id, payload_size);
         return -EIO;
+    }
     {
         const uint8_t *msg = (const uint8_t *)payload;
         uint32_t param_size = (uint32_t)msg[6] | ((uint32_t)msg[7] << 8);
         if (param_size > payload_size - 8u ||
             param_size > confirmation_capacity)
+        {
+            usb_printk("aic8800dc: invalid confirmation payload id=0x%04x\n",
+                       confirmation_id);
             return -EINVAL;
+        }
         if (param_size)
             memcpy(confirmation, msg + 8u, param_size);
         *confirmation_size = param_size;
@@ -236,13 +254,24 @@ static int aic8800dc_send_status_request(const void *frame, uint32_t frame_size,
 {
     uint8_t confirmation[8];
     uint32_t confirmation_size;
+    int ret;
 
-    if (aic8800dc_send_debug_request(frame, frame_size, confirmation_id,
-                                     confirmation, sizeof(confirmation),
-                                     &confirmation_size) < 0 ||
-        confirmation_size < sizeof(uint32_t))
+    ret = aic8800dc_send_debug_request(frame, frame_size, confirmation_id,
+                                       confirmation, sizeof(confirmation),
+                                       &confirmation_size);
+    if (ret < 0)
         return -EIO;
-    return *(uint32_t *)confirmation ? -EIO : 0;
+    if (confirmation_size < sizeof(uint32_t)) {
+        usb_printk("aic8800dc: short status confirmation id=0x%04x size=%u\n",
+                   confirmation_id, confirmation_size);
+        return -EIO;
+    }
+    if (*(uint32_t *)confirmation) {
+        usb_printk("aic8800dc: device rejected request id=0x%04x status=0x%08x\n",
+                   confirmation_id, *(uint32_t *)confirmation);
+        return -EIO;
+    }
+    return 0;
 }
 
 static int aic8800dc_read_memory(uint32_t address, uint32_t *value)
@@ -285,9 +314,13 @@ int aic8800dc_upload_firmware(const char *name)
             break;
     if (i == count || !parts[i].load_address)
         return -EINVAL;
-    if (aic8800dc_firmware_load(name, &data, &size) < 0)
+    if (aic8800dc_firmware_load(name, &data, &size) < 0) {
+        usb_printk("aic8800dc: firmware file load failed: %s\n", name);
         return -EIO;
+    }
     address = parts[i].load_address;
+    usb_printk("aic8800dc: uploading %s size=%u address=0x%08x\n",
+               name, size, address);
     for (offset = 0; offset < size; offset += chunk) {
         chunk = size - offset;
         if (chunk > 512u)
@@ -302,11 +335,18 @@ int aic8800dc_upload_firmware(const char *name)
         ret = aic8800dc_send_status_request(
             frame, frame_size, AIC8800DC_DBG_MEM_BLOCK_WRITE_REQ + 1u);
         if (ret < 0) {
+            usb_printk("aic8800dc: upload %s failed at offset=%u (%d)\n",
+                       name, offset, ret);
             aic8800dc_firmware_release(data);
             return ret;
         }
+        if (((offset + chunk) % (32u * 512u) == 0u) ||
+            offset + chunk == size)
+            usb_printk("aic8800dc: upload %s %u/%u bytes\n",
+                       name, offset + chunk, size);
     }
     aic8800dc_firmware_release(data);
+    usb_printk("aic8800dc: upload %s complete\n", name);
     return 0;
 }
 
@@ -324,6 +364,8 @@ static int aic8800dc_upload_patch_table(const char *name)
         return -EINVAL;
     }
     memcpy(&base, data, sizeof(base));
+    usb_printk("aic8800dc: applying patch table %s size=%u base=0x%08x\n",
+               name, size, base);
     ret = aic8800dc_build_mem_write_frame(base, data, 128u,
                                           frame, sizeof(frame), &frame_size);
     if (ret < 0)
@@ -347,6 +389,10 @@ static int aic8800dc_upload_patch_table(const char *name)
     }
 out:
     aic8800dc_firmware_release(data);
+    if (ret == 0)
+        usb_printk("aic8800dc: patch table %s complete\n", name);
+    else
+        usb_printk("aic8800dc: patch table %s failed (%d)\n", name, ret);
     return ret;
 }
 
@@ -360,8 +406,16 @@ int aic8800dc_start_firmware(uint32_t boot_address, uint32_t boot_type)
     if (aic8800dc_build_start_app_frame(boot_address, boot_type,
                                         frame, sizeof(frame), &frame_size) < 0)
         return -EINVAL;
-    return aic8800dc_send_status_request(
-        frame, frame_size, AIC8800DC_DBG_START_APP_REQ + 1u);
+    {
+        int ret = aic8800dc_send_status_request(
+            frame, frame_size, AIC8800DC_DBG_START_APP_REQ + 1u);
+        if (ret == 0)
+            usb_printk("aic8800dc: firmware start confirmed\n");
+        else
+            usb_printk("aic8800dc: firmware start confirmation failed (%d)\n",
+                       ret);
+        return ret;
+    }
 }
 
 static int aic8800dc_boot_default_firmware(void)
@@ -371,15 +425,21 @@ static int aic8800dc_boot_default_firmware(void)
     int ret;
 
     ret = aic8800dc_read_memory(0x00000004u, &rom_id);
-    if (ret < 0)
+    if (ret < 0) {
+        usb_printk("aic8800dc: ROM ID read failed (%d)\n", ret);
         return ret;
+    }
     rom_id >>= 4;
+    usb_printk("aic8800dc: ROM revision=%u\n", rom_id);
     if (rom_id == 0u)
         patch_name = "fmacfw_patch_8800dc_ipc.bin";
     else if (rom_id == 1u)
         patch_name = "fmacfw_patch_8800dc_ipc_u02.bin";
-    else
+    else {
+        usb_printk("aic8800dc: unsupported ROM revision=%u\n", rom_id);
         return -ENODEV;
+    }
+    usb_printk("aic8800dc: selected FMAC patch %s\n", patch_name);
 
     ret = aic8800dc_upload_firmware(patch_name);
     if (ret < 0)
@@ -393,6 +453,8 @@ static int aic8800dc_boot_default_firmware(void)
     ret = aic8800dc_upload_firmware("lmacfw_rf_8800dc.bin");
     if (ret < 0)
         return ret;
+    usb_printk("aic8800dc: starting LMAC at 0x%08x\n",
+               AIC8800DC_RAM_LMAC_FW_ADDR);
     return aic8800dc_start_firmware(AIC8800DC_RAM_LMAC_FW_ADDR,
                                     AIC8800DC_HOST_START_APP_AUTO);
 }
@@ -466,9 +528,18 @@ int aic8800dc_usb_probe(struct usb_interface_t *iface)
     aic8800dc_usb = usb;
     aic8800dc_iface = iface;
     aic8800dc_state = AIC8800DC_DETECTED;
-    usb_printk("aic8800dc: bulk transport ready for %04x:%04x, interface=%u bulk-in=0x%02x bulk-out=0x%02x\n",
+    usb_printk("aic8800dc: bulk transport ready for %04x:%04x, interface=%u bulk-in=0x%02x/%u bulk-out=0x%02x/%u bulk-out2=0x%02x/%u\n",
                usb->vendor, usb->product, iface->desc.interfacenum,
-               iface->endpoint_in->addr, iface->endpoint_out->addr);
+               iface->endpoint_in->addr |
+                   (iface->endpoint_in->direction == USB_ENDPOINT_IN ? 0x80 : 0),
+               iface->endpoint_in->mps,
+               iface->endpoint_out->addr |
+                   (iface->endpoint_out->direction == USB_ENDPOINT_IN ? 0x80 : 0),
+               iface->endpoint_out->mps,
+               iface->endpoint_out2 ?
+                   (iface->endpoint_out2->addr |
+                    (iface->endpoint_out2->direction == USB_ENDPOINT_IN ? 0x80 : 0)) : 0,
+               iface->endpoint_out2 ? iface->endpoint_out2->mps : 0);
     if (aic8800dc_boot_default_firmware() < 0) {
         usb_printk("aic8800dc: firmware upload/start failed\n");
         aic8800dc_state = AIC8800DC_UNSUPPORTED;

@@ -18,7 +18,9 @@ static int   usb_snap_len = 0;
  * noisy shared USB ring so initialization through connect fits in the file. */
 static char  rtl8188_buf[USB_LOG_SZ];
 static int   rtl8188_w = 0;
-#define USB_LOG_EXPORT_RTL8188_ONLY 0
+static char  aic8800dc_buf[USB_LOG_SZ];
+static int   aic8800dc_w = 0;
+static int   usb_log_filter = USB_LOG_FILTER_ALL;
 /* Keep USB probe diagnostics visible on the serial console while drivers
  * such as RTL8188EUS are being brought up. */
 static int   usb_console_enabled = 1;
@@ -51,19 +53,20 @@ void usb_log_write(const char *s, int len) {
 }
 
 void usb_log_snapshot(void) {
-#if USB_LOG_EXPORT_RTL8188_ONLY
-    int total = (rtl8188_w < USB_LOG_SZ) ? rtl8188_w : USB_LOG_SZ;
-    int start = (rtl8188_w < USB_LOG_SZ) ? 0 : (rtl8188_w % USB_LOG_SZ);
+    char *source = usb_buf;
+    int write_pos = usb_w;
+    if (usb_log_filter == USB_LOG_FILTER_RTL8188) {
+        source = rtl8188_buf;
+        write_pos = rtl8188_w;
+    } else if (usb_log_filter == USB_LOG_FILTER_AIC8800DC) {
+        source = aic8800dc_buf;
+        write_pos = aic8800dc_w;
+    }
+    int total = (write_pos < USB_LOG_SZ) ? write_pos : USB_LOG_SZ;
+    int start = (write_pos < USB_LOG_SZ) ? 0 : (write_pos % USB_LOG_SZ);
     usb_snap_len = total;
     for (int i = 0; i < total; i++)
-        usb_snap[i] = rtl8188_buf[(start + i) % USB_LOG_SZ];
-#else
-    int total = (usb_w < USB_LOG_SZ) ? usb_w : USB_LOG_SZ;
-    int start = (usb_w < USB_LOG_SZ) ? 0 : (usb_w % USB_LOG_SZ);
-    usb_snap_len = total;
-    for (int i = 0; i < total; i++)
-        usb_snap[i] = usb_buf[(start + i) % USB_LOG_SZ];
-#endif
+        usb_snap[i] = source[(start + i) % USB_LOG_SZ];
 
     /* Preserve the complete ring contents for diagnostics export. */
     /* Reserve one byte for the terminator when the ring is full. */
@@ -74,10 +77,16 @@ void usb_log_snapshot(void) {
 
 void *usb_log_get_buf(void) { return usb_snap; }
 int   usb_log_get_size(void) { return usb_snap_len; }
-void  usb_log_clear(void) { usb_w = 0; rtl8188_w = 0; }
+void  usb_log_clear(void) { usb_w = 0; rtl8188_w = 0; aic8800dc_w = 0; }
 void  usb_log_append(const char *s) { if(s) usb_log_write(s, strlen(s)); }
 void usb_log_set_console(int enabled) { usb_console_enabled = enabled ? 1 : 0; }
 int  usb_log_get_console(void) { return usb_console_enabled; }
+void usb_log_set_filter(int filter) {
+    if (filter < USB_LOG_FILTER_ALL || filter > USB_LOG_FILTER_AIC8800DC)
+        filter = USB_LOG_FILTER_ALL;
+    usb_log_filter = filter;
+}
+int usb_log_get_filter(void) { return usb_log_filter; }
 
 net_device_t *usb_net_dev = NULL;
 void usb_printk_set_dev(net_device_t *d) {
@@ -136,6 +145,13 @@ int usb_printk(const char *fmt, ...) {
         for (i = 0; i < len; i++) {
             rtl8188_buf[rtl8188_w % USB_LOG_SZ] = line[i];
             rtl8188_w++;
+        }
+    }
+    if (usb_log_contains(line, len, "aic8800dc")) {
+        int i;
+        for (i = 0; i < len; i++) {
+            aic8800dc_buf[aic8800dc_w % USB_LOG_SZ] = line[i];
+            aic8800dc_w++;
         }
     }
 

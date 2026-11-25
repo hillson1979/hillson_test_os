@@ -1,6 +1,6 @@
 /**
  * @file qterminal.cpp
- * @brief Virtual terminal �?command-line interface in a desktop window
+ * @brief Virtual terminal â€?command-line interface in a desktop window
  *
  * Supports: help, lspci, net, usb, mem, clear, echo, fb
  */
@@ -37,7 +37,7 @@ void exit(int code);
 
 #define TERM_BUF_MAX 131072
 
-// PS/2 Set1 scancode �?ASCII (US QWERTY, no shift handling here �?shift passed in)
+// PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
 static char sc2a(int sc, bool sh) {
     static const char t1[] = {
         0,0,'1','2','3','4','5','6','7','8','9','0','-','=','\b',
@@ -97,6 +97,8 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_cmdLen = 0; m_cmdBuf[0] = 0;
     m_scrollOffset = 0;
     m_histCount = 0; m_histIdx = -1;
+    m_usbLogPaging = false;
+    m_usbLogOffset = 0;
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
@@ -107,7 +109,7 @@ QTerminal::~QTerminal() { delete[] m_buf; }
 void QTerminal::appendOutput(const char *s) {
     while (*s) {
         if (m_bufLen >= m_bufMax - 2) {
-            /* 缓冲满了: 删除�?1024 字节到下一换行 */
+            /* ç¼“å†²æ»¡äº†: åˆ é™¤å‰?1024 å­—èŠ‚åˆ°ä¸‹ä¸€æ¢è¡Œ */
             int cut = 4096;
             while (cut < m_bufLen && m_buf[cut] != '\n') cut++;
             if (cut >= m_bufLen) cut = m_bufLen / 2;
@@ -126,6 +128,29 @@ void QTerminal::appendOutput(const char *s) {
 
 void QTerminal::appendPrompt() {
     appendOutput("\n> ");
+}
+
+void QTerminal::showUsbLogPage() {
+    static char ubuf[1024];
+    int len;
+    __asm__ volatile("int $0x80":"=a"(len):
+                     "a"(90),"b"(ubuf),"c"((int)sizeof(ubuf)),
+                     "d"(m_usbLogOffset):"memory");
+    if (len <= 0) {
+        m_usbLogPaging = false;
+        appendOutput("\nNo more USB log data.\n> ");
+        return;
+    }
+    m_usbLogOffset += len;
+    ubuf[len] = 0;
+    appendOutput(ubuf);
+    if (len == (int)sizeof(ubuf) - 1 ||
+        m_usbLogOffset % ((int)sizeof(ubuf) - 1) == 0) {
+        appendOutput("\n[Enter: next page | Esc: stop]\n");
+    } else {
+        m_usbLogPaging = false;
+        appendOutput("\n[USB log end]\n> ");
+    }
 }
 
 void QTerminal::scrollUp() { if (m_scrollOffset > 0) m_scrollOffset--; }
@@ -226,7 +251,7 @@ void QTerminal::runBuiltin(const char *cmd) {
                 : "a"(82), "b"(kbuf), "c"(4096), "d"(kw)
                 : "memory");
 
-            /* 2. 用和net.send完全一样的方式发�?*/
+            /* 2. ç”¨å’Œnet.sendå®Œå…¨ä¸€æ ·çš„æ–¹å¼å‘é€?*/
             if (len > 0) {
                 extern int net_send_udp(const char *ip, int port, const char *data, int len);
                 int sent = 0;
@@ -318,11 +343,10 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
                 appendOutput(ret == 0 ? "Saved to /usb/USB_AI.LOG\n" :
                                         "Save failed: USB disk/file is not ready.\n");
             } else {
-                static char ubuf[8192]; int len;
-                __asm__ volatile("int $0x80":"=a"(len):
-                                 "a"(82),"b"(ubuf),"c"((int)sizeof(ubuf)),"d"(0):"memory");
-                if (len > 0) { ubuf[len] = 0; appendOutput(ubuf); }
-                else appendOutput("No USB log available.\n");
+                m_usbLogOffset = 0;
+                m_usbLogPaging = true;
+                appendOutput("USB log: Enter = next page, Esc = stop\n");
+                showUsbLogPage();
             }
             return;
         }
@@ -481,7 +505,7 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         int pid = spawn("/jvm.elf", cn);
         if (pid > 0) {
             yield();
-            /* �?console.log, 匹配 [Interp] ldc 提取字符�?*/
+            /* è¯?console.log, åŒ¹é… [Interp] ldc æå–å­—ç¬¦ä¸?*/
             int fd = open("/console.log", 0);
             if (fd != 0) {
                 char buf[4096]; int total = 0, n;
@@ -490,7 +514,7 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
                 buf[total] = 0;
                 char *p = buf;
                 while (*p) {
-                    /* 手动匹配 "[Interp] ldc \"" */
+                    /* æ‰‹åŠ¨åŒ¹é… "[Interp] ldc \"" */
                     char *ldc = 0;
                     for (char *s = p; *s; s++) {
                         if (s[0]=='[' && s[1]=='I' && s[2]=='n' && s[3]=='t' && s[4]=='e' &&
@@ -607,12 +631,12 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         const char *log_path = "/kern.log";
         int fd = open(log_path, 0);
         if (fd == 0) { appendOutput("Cannot open\n"); return; }
-        /* 只读最�?1024 字节 */
+        /* åªè¯»æœ€å?1024 å­—èŠ‚ */
         char lbuf[1024]; int total = 0, n;
         while ((n = read(fd, lbuf + total, 1000 - total)) > 0) total += n;
         close(fd);
         if (total > 1024/2) {
-            /* 从中间截�? 跳过前半 */
+            /* ä»Žä¸­é—´æˆªæ–? è·³è¿‡å‰åŠ */
             int start = total - 800; if (start < 0) start = 0;
             char *p = lbuf + start;
             *(lbuf + total) = 0;
@@ -648,6 +672,19 @@ bool QTerminal::keyPress(int sc, bool sh) {
     int raw = sc & 0x7F;
     if (sc & 0xE000) raw = sc & 0xFF;
 
+    if (m_usbLogPaging) {
+        if (raw == 0x01) {
+            m_usbLogPaging = false;
+            appendOutput("\nUSB log paging stopped.\n> ");
+            return true;
+        }
+        if (raw == 0x1C || raw == 0x5A) {
+            showUsbLogPage();
+            return true;
+        }
+        return true;
+    }
+
     // Enter
     if (raw == 0x1C || raw == 0x5A) {
         m_cmdBuf[m_cmdLen] = 0;
@@ -673,7 +710,7 @@ bool QTerminal::keyPress(int sc, bool sh) {
     if (ch >= 32 && ch <= 126) {
         if (m_cmdLen < 250) {
             m_cmdBuf[m_cmdLen++] = ch;
-            // appendOutput expects a null-terminated string �?wrap ch in a proper buffer
+            // appendOutput expects a null-terminated string â€?wrap ch in a proper buffer
             char tmp[2] = {ch, 0};
             appendOutput(tmp);
         }
@@ -718,6 +755,15 @@ extern "C" void term_keyPress(void *w, int sc, bool sh) { ((QTerminal*)w)->keyPr
 extern "C" void term_qtKeyPress(void *w, int qtKey, int uni, bool sh) { ((QTerminal*)w)->keyPressQt(qtKey, uni, sh); }
 
 bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
+    if (m_usbLogPaging) {
+        if (qtKey == Qt::Key_Escape) {
+            m_usbLogPaging = false;
+            appendOutput("\nUSB log paging stopped.\n> ");
+        } else if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter) {
+            showUsbLogPage();
+        }
+        return true;
+    }
     // Enter
     if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter) {
         m_cmdBuf[m_cmdLen] = 0;
@@ -733,7 +779,7 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         } else { appendOutput("\n"); appendPrompt(); }
         return true;
     }
-    // Up arrow �?history
+    // Up arrow â€?history
     if (qtKey == Qt::Key_Up) {
         if (m_histCount == 0) return true;
         if (m_histIdx < 0) m_histIdx = m_histCount - 1;
@@ -746,7 +792,7 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         while (*h && m_cmdLen < 250) { m_cmdBuf[m_cmdLen++] = *h; char t[2]={*h,0}; appendOutput(t); h++; }
         return true;
     }
-    // Down arrow �?newer history
+    // Down arrow â€?newer history
     if (qtKey == Qt::Key_Down) {
         if (m_histCount == 0 || m_histIdx < 0) return true;
         m_histIdx++;

@@ -15,7 +15,7 @@
 #include <kernel/rtl8188eu_wifi.h>
 #include <kernel/aic8800dc_wifi.h>
 
-#define XHCI_VERBOSE_TRACE 0
+#define XHCI_VERBOSE_TRACE 1
 #include <kernel/ata.h>
 #include <kernel/hillsonos.h>
 #include <mm/kheap.h>
@@ -165,10 +165,6 @@ static void xhci_dump_trb(const char *stage, const struct xhci_trb_t *trb)
 static volatile struct xhci_dev_t *first_xhci = NULL;
 volatile int g_xhci_init_complete = 0;
 static struct usb_dev_t *xhci_wifi_probe_attempted;
-static uint64_t xhci_last_cmd_phys;
-static uint64_t xhci_last_completion_phys;
-static uint8_t xhci_last_completion_slot;
-static uint32_t xhci_last_cmd_control;
 
 /* Physical-machine diagnostics: solve the low-speed HID device first. */
 #define XHCI_ENUM_SLOT_LIMIT 8
@@ -657,10 +653,10 @@ static int xhci_wait_cmd(volatile struct xhci_dev_t *xhci, int timeout_ms)
     while (timeout--) {
         xhci_drain_events(xhci);
         if (xhci->cmd_event_pending &&
-            xhci->cmd_event_trb_phys == (xhci_last_cmd_phys & ~0xFULL)) {
+            xhci->cmd_event_trb_phys == (xhci->last_cmd_trb_phys & ~0xFULL)) {
             xhci->cmd_event_pending = 0;
-            xhci_last_completion_phys = xhci->cmd_event_trb_phys;
-            xhci_last_completion_slot = xhci->cmd_event_slot;
+            xhci->last_completion_trb_phys = xhci->cmd_event_trb_phys;
+            xhci->last_completion_slot = xhci->cmd_event_slot;
             return xhci->cmd_event_cc;
         }
         tick_delay(1);
@@ -678,13 +674,13 @@ static int xhci_take_cmd_event(volatile struct xhci_dev_t *xhci,
 {
     xhci_drain_events(xhci);
     if (!xhci->cmd_event_pending ||
-        xhci->cmd_event_trb_phys != (xhci_last_cmd_phys & ~0xFULL))
+        xhci->cmd_event_trb_phys != (xhci->last_cmd_trb_phys & ~0xFULL))
         return 0;
     *cc = xhci->cmd_event_cc;
     *slot = xhci->cmd_event_slot;
     xhci->cmd_event_pending = 0;
-    xhci_last_completion_phys = xhci->cmd_event_trb_phys;
-    xhci_last_completion_slot = *slot;
+    xhci->last_completion_trb_phys = xhci->cmd_event_trb_phys;
+    xhci->last_completion_slot = *slot;
     return 1;
 }
 
@@ -694,9 +690,9 @@ static int xhci_post_cmd(volatile struct xhci_dev_t *xhci, struct xhci_trb_t *cm
     if (idx < 0)
         return idx;
 
-    xhci_last_cmd_phys = xhci->cmd_ring.phys +
+    xhci->last_cmd_trb_phys = xhci->cmd_ring.phys +
         (uint64_t)idx * sizeof(struct xhci_trb_t);
-    xhci_last_cmd_control =
+    xhci->last_cmd_control =
         xhci->cmd_ring.ring[idx].control;
     xhci->cmd_event_pending = 0;
     xhci_mmio_barrier();
@@ -2176,8 +2172,8 @@ static int xhci_enable_slot(volatile struct xhci_dev_t *xhci)
         return -ENOMEM;
 
     int cc = xhci_wait_cmd(xhci, 1000);
-    if (cc == CC_SUCCESS && xhci_last_completion_slot > 0)
-        return (int)xhci_last_completion_slot;
+    if (cc == CC_SUCCESS && xhci->last_completion_slot > 0)
+        return (int)xhci->last_completion_slot;
     usb_printk("%s: Enable Slot failed, cc=%d\n", "xhci", cc);
     usb_printk("%s: Enable Slot timeout\n", "xhci");
     xhci_status_regs("xhci Enable Slot timeout", "CRCR=%x sts=%x ERDP=%x",
@@ -2379,8 +2375,8 @@ static int xhci_address_device(volatile struct xhci_dev_t *xhci,
     if (xhci_post_cmd(xhci, &cmd) < 0)
         return -ENOMEM;
     xhci_status_regs("xhci Address Device submit", "dw3=%x cmd=%x req=%x",
-                     xhci_last_cmd_control,
-                     (uint32_t)xhci_last_cmd_phys,
+                     xhci->last_cmd_control,
+                     (uint32_t)xhci->last_cmd_trb_phys,
                      (uint32_t)slot_id);
 
     int cc = xhci_wait_cmd(xhci, 500);
@@ -2388,11 +2384,11 @@ static int xhci_address_device(volatile struct xhci_dev_t *xhci,
         usb_printk("%s: Address Device  returned cc=%d\n", "xhci", cc);
         xhci_status_regs("xhci Address Device failed", "cc=%x req=%x evt=%x",
                          (uint32_t)cc, (uint32_t)slot_id,
-                         (uint32_t)xhci_last_completion_slot);
+                         (uint32_t)xhci->last_completion_slot);
         xhci_status_regs("xhci Address Device cmd", "dw3=%x want=%x got=%x",
-                         xhci_last_cmd_control,
-                         (uint32_t)xhci_last_cmd_phys,
-                         (uint32_t)xhci_last_completion_phys);
+                         xhci->last_cmd_control,
+                         (uint32_t)xhci->last_cmd_trb_phys,
+                         (uint32_t)xhci->last_completion_trb_phys);
         return -EIO;
     }
     usb_printk("%s:  Address Device succeeded\n", "xhci");
@@ -2744,7 +2740,8 @@ static int xhci_submit_address_async(volatile struct xhci_dev_t *xhci,
     cmd.param = xhci->slots[slot].input_ctx_phys;
     cmd.control = TRB_TYPE(TRB_TYPE_ADDRESS_DEVICE) |
                   ((uint32_t)slot << 24);
-    xhci_post_cmd(xhci, &cmd);
+    if (xhci_post_cmd(xhci, &cmd) < 0)
+        return -ENOMEM;
     return 0;
 }
 
@@ -2839,6 +2836,15 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
 
         if (type == 4 && len >= sizeof(struct usb_interface_descriptor_t)) {
             struct usb_interface_t *tail;
+            struct usb_interface_descriptor_t *id =
+                (struct usb_interface_descriptor_t *)(buf + off);
+            /* Alternate settings often reuse endpoint numbers for different
+             * streaming modes. This host path only configures setting zero. */
+            if (id->altsetting != 0) {
+                iface = NULL;
+                off += len;
+                continue;
+            }
             iface = kmalloc(sizeof(*iface));
             if (!iface) return -ENOMEM;
             A_memset(iface, 0, sizeof(*iface));
@@ -2856,8 +2862,17 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
         } else if (type == 5 && len >= sizeof(struct usb_endpoint_descriptor_t)) {
             struct usb_endpoint_descriptor_t *ed =
                 (struct usb_endpoint_descriptor_t *)(buf + off);
-            struct usb_endpoint_t *ep = kmalloc(sizeof(*ep));
+            uint8_t ep_type = ed->attribs & 0x03;
+            struct usb_endpoint_t *ep;
             struct usb_endpoint_t *tail;
+            if (ep_type != USB_ENDPOINT_BULK &&
+                ep_type != USB_ENDPOINT_INTERRUPT) {
+                usb_printk("xhci: skip unsupported endpoint type=%d addr=0x%02x\n",
+                           ep_type, ed->addr);
+                off += len;
+                continue;
+            }
+            ep = kmalloc(sizeof(*ep));
             if (!ep) return -ENOMEM;
             A_memset(ep, 0, sizeof(*ep));
             ep->addr = ed->addr & 0x0F;
@@ -2874,9 +2889,12 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
                          ep->direction == USB_ENDPOINT_IN &&
                          !iface->endpoint_in)
                     iface->endpoint_in = ep;
-                else if (!iface->endpoint_out)
+                else if (ep->type == USB_ENDPOINT_BULK &&
+                         ep->direction == USB_ENDPOINT_OUT &&
+                         !iface->endpoint_out)
                     iface->endpoint_out = ep;
-                else
+                else if (ep->type == USB_ENDPOINT_BULK &&
+                         ep->direction == USB_ENDPOINT_OUT)
                     iface->endpoint_out2 = ep;
             }
             usb_printk("xhci: async EP%d %s type=%d mps=%d interval=%d\n",
@@ -2943,7 +2961,8 @@ static int xhci_submit_configure_ep_async(volatile struct xhci_dev_t *xhci,
     A_memset(&cmd, 0, sizeof(cmd));
     cmd.param = ctx_phys;
     cmd.control = TRB_TYPE(TRB_TYPE_CONFIGURE_EP) | ((uint32_t)slot << 24);
-    xhci_post_cmd(xhci, &cmd);
+    if (xhci_post_cmd(xhci, &cmd) < 0)
+        return -ENOMEM;
     xhci->init_cmd_wait = 1000;
     return 0;
 }
@@ -3188,6 +3207,7 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
     case 2: /* Assert Port Reset once. */
         mmio_write32(reg, (portsc & ~XHCI_PORT_PED) | XHCI_PORT_PR);
         xhci->init_port_wait = 50;
+        xhci->init_port_reset_retries = 0;
         xhci->init_port_phase = 3;
         usb_printk("xhci: async port %d reset asserted\n", i);
         return;
@@ -3198,12 +3218,19 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
             return;
         }
         portsc = mmio_read32(reg);
-        mmio_write32(reg, portsc & ~(XHCI_PORT_PR | XHCI_PORT_PED));
+        /* PORTSC change bits are write-1-to-clear. Do not echo them while
+         * releasing reset; doing so can consume the reset/connect event. */
+        mmio_write32(reg, portsc & ~(XHCI_PORT_PR | XHCI_PORT_PED |
+                                     XHCI_PORT_CSC | XHCI_PORT_PRC));
         xhci->init_port_wait = 200;
         xhci->init_port_phase = 4;
         return;
 
     case 4: /* Poll enable status once per call. */
+        /* PORTSC was sampled before the phase switch. Re-read it after the
+         * reset settle delay; otherwise the state machine can inspect the
+         * pre-reset value for one or more polling passes. */
+        portsc = mmio_read32(reg);
         if (!(portsc & XHCI_PORT_CCS)) {
             usb_printk("xhci: port %d disconnected during reset\n", i);
             xhci->init_port_phase = 0;
@@ -3222,7 +3249,23 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
             xhci->init_port_wait--;
             return;
         }
-        usb_printk("xhci: async port %d enable timeout\n", i);
+        /* Some controllers leave PR asserted when the first de-assert write
+         * races the reset-complete transition. Retry the release once before
+         * abandoning the port, while preserving connection/power state. */
+        if ((portsc & XHCI_PORT_PR) &&
+            xhci->init_port_reset_retries < 3) {
+            usb_printk("xhci: async port %d reset still asserted PORTSC=0x%x; retry release\n",
+                       i, portsc);
+            mmio_write32(reg, portsc & ~(XHCI_PORT_PR | XHCI_PORT_PED |
+                                         XHCI_PORT_CSC | XHCI_PORT_PRC));
+            xhci->init_port_wait = 100;
+            xhci->init_port_reset_retries++;
+            return;
+        }
+        usb_printk("xhci: async port %d enable timeout PORTSC=0x%x CCS=%d PED=%d PR=%d PRC=%d\n",
+                   i, portsc, !!(portsc & XHCI_PORT_CCS),
+                   !!(portsc & XHCI_PORT_PED), !!(portsc & XHCI_PORT_PR),
+                   !!(portsc & XHCI_PORT_PRC));
         xhci->init_port_phase = 0;
         xhci->init_port_cursor++;
         return;
@@ -3526,6 +3569,18 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
 
     case 19: { /* Wait for one Configure Endpoint command completion. */
         uint8_t cc, slot;
+        uint32_t expected_idx = 0xFFFFFFFFU;
+        uint32_t event_idx = 0xFFFFFFFFU;
+        uint32_t ring_bytes = xhci->cmd_ring.size *
+                              sizeof(struct xhci_trb_t);
+        if (xhci->last_cmd_trb_phys >= xhci->cmd_ring.phys &&
+            xhci->last_cmd_trb_phys < xhci->cmd_ring.phys + ring_bytes)
+            expected_idx = (uint32_t)((xhci->last_cmd_trb_phys -
+                xhci->cmd_ring.phys) / sizeof(struct xhci_trb_t));
+        if (xhci->cmd_event_trb_phys >= xhci->cmd_ring.phys &&
+            xhci->cmd_event_trb_phys < xhci->cmd_ring.phys + ring_bytes)
+            event_idx = (uint32_t)((xhci->cmd_event_trb_phys -
+                xhci->cmd_ring.phys) / sizeof(struct xhci_trb_t));
         if (xhci_take_cmd_event(xhci, &cc, &slot)) {
                 if (cc != CC_SUCCESS) {
                     usb_printk("xhci: async Configure Endpoint failed cc=%d ep=%d\n",
@@ -3546,6 +3601,22 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
         }
         usb_printk("xhci: async Configure Endpoint timeout ep=%d\n",
                    xhci->init_endpoint->addr);
+        usb_printk("xhci: command state unit=%d expected=%x event=%x pending=%d "
+                   "ready=%d control=%x cmd_idx=%d evt_idx=%d "
+                   "enqueue=%d dequeue=%d cmd_trb=%x evt_trb=%x cc=%d slot=%d\n",
+                   xhci->pci.unit,
+                   (uint32_t)xhci->last_cmd_trb_phys,
+                   (uint32_t)xhci->cmd_event_trb_phys,
+                   xhci->cmd_event_pending,
+                   xhci_event_ready_count(xhci),
+                   xhci->last_cmd_control,
+                   expected_idx, event_idx,
+                   xhci->cmd_ring.enqueue, xhci->cmd_ring.dequeue,
+                   expected_idx < xhci->cmd_ring.size
+                       ? xhci->cmd_ring.ring[expected_idx].control : 0,
+                   event_idx < xhci->cmd_ring.size
+                       ? xhci->cmd_ring.ring[event_idx].control : 0,
+                   xhci->cmd_event_cc, xhci->cmd_event_slot);
         xhci->init_port_phase = 0;
         xhci->init_port_cursor++;
         return;
@@ -3906,8 +3977,13 @@ int xhci_probe_deferred_wifi(void)
                     iface->endpoint_out->direction != USB_ENDPOINT_OUT)
                     continue;
                 xhci_wifi_probe_attempted = usb;
-                if (rtl8188eu_usb_match(usb))
+                if (rtl8188eu_usb_match(usb)) {
+                    usb_printk("xhci: deferred RTL8188 probe for %04x:%04x\n",
+                               usb->vendor, usb->product);
                     return rtl8188eu_usb_probe(iface);
+                }
+                usb_printk("xhci: deferred AIC8800DC probe for %04x:%04x\n",
+                           usb->vendor, usb->product);
                 return aic8800dc_usb_probe(iface);
             }
         }

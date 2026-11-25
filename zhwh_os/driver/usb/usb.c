@@ -1039,9 +1039,12 @@ int usb_get_config_descriptor(struct usb_dev_t *dev)
                              endpoint->direction == USB_ENDPOINT_IN &&
                              !current_iface->endpoint_in)
                         current_iface->endpoint_in = endpoint;
-                    else if (!current_iface->endpoint_out)
+                    else if (endpoint->type == USB_ENDPOINT_BULK &&
+                             endpoint->direction == USB_ENDPOINT_OUT &&
+                             !current_iface->endpoint_out)
                         current_iface->endpoint_out = endpoint;
-                    else
+                    else if (endpoint->type == USB_ENDPOINT_BULK &&
+                             endpoint->direction == USB_ENDPOINT_OUT)
                         current_iface->endpoint_out2 = endpoint;
                 }
             }

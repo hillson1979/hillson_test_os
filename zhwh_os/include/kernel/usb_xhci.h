@@ -478,6 +478,7 @@ struct xhci_dev_t {
     uint32_t            init_port_cursor;
     uint8_t             init_port_phase;
     uint8_t             init_port_speed;
+    uint8_t             init_port_reset_retries;
     uint16_t            init_port_wait;
     uint16_t            init_cmd_wait;
     uint8_t             init_slot_id;
@@ -499,6 +500,10 @@ struct xhci_dev_t {
     uint8_t             cmd_event_cc;
     uint8_t             cmd_event_slot;
     uint64_t            cmd_event_trb_phys;
+    uint64_t            last_cmd_trb_phys;
+    uint64_t            last_completion_trb_phys;
+    uint8_t             last_completion_slot;
+    uint32_t            last_cmd_control;
     struct usb_cmd_blk_wrapper_t init_cbw;
     uint8_t             init_scsi_data[36];
     uint8_t             init_scsi_csw[16];

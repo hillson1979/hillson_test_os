@@ -9,6 +9,44 @@ extern void kfree(void *ptr);
 #define AIC8800DC_FW_DIR "/boot/aic8800dc/fw/"
 #define AIC8800DC_FW_MAX_SIZE (2u * 1024u * 1024u)
 
+extern const uint8_t aic8800dc_fw_userconfig[];
+extern const uint32_t aic8800dc_fw_userconfig_size;
+extern const uint8_t aic8800dc_fw_patch_ipc[];
+extern const uint32_t aic8800dc_fw_patch_ipc_size;
+extern const uint8_t aic8800dc_fw_patch_ipc_u02[];
+extern const uint32_t aic8800dc_fw_patch_ipc_u02_size;
+extern const uint8_t aic8800dc_fw_tbl_ipc_u02[];
+extern const uint32_t aic8800dc_fw_tbl_ipc_u02_size;
+extern const uint8_t aic8800dc_fw_lmac[];
+extern const uint32_t aic8800dc_fw_lmac_size;
+
+static int aic8800dc_embedded_firmware(const char *name,
+                                       const uint8_t **data,
+                                       uint32_t *size)
+{
+    if (!name || !data || !size)
+        return 0;
+    if (!strcmp(name, "aic_userconfig_8800dc.txt")) {
+        *data = aic8800dc_fw_userconfig;
+        *size = aic8800dc_fw_userconfig_size;
+    } else if (!strcmp(name, "fmacfw_patch_8800dc_ipc.bin")) {
+        *data = aic8800dc_fw_patch_ipc;
+        *size = aic8800dc_fw_patch_ipc_size;
+    } else if (!strcmp(name, "fmacfw_patch_8800dc_ipc_u02.bin")) {
+        *data = aic8800dc_fw_patch_ipc_u02;
+        *size = aic8800dc_fw_patch_ipc_u02_size;
+    } else if (!strcmp(name, "fmacfw_patch_tbl_8800dc_ipc_u02.bin")) {
+        *data = aic8800dc_fw_tbl_ipc_u02;
+        *size = aic8800dc_fw_tbl_ipc_u02_size;
+    } else if (!strcmp(name, "lmacfw_rf_8800dc.bin")) {
+        *data = aic8800dc_fw_lmac;
+        *size = aic8800dc_fw_lmac_size;
+    } else {
+        return 0;
+    }
+    return *data && *size;
+}
+
 static int aic8800dc_fw_name_allowed(const char *name)
 {
     const struct aic8800dc_firmware_part *parts;
@@ -48,6 +86,23 @@ int aic8800dc_firmware_load(const char *name, void **data, uint32_t *size)
         return -EINVAL;
     *data = 0;
     *size = 0;
+
+    /* Keep the firmware in kernel.bin, matching the existing RTL8188 path.
+     * The filesystem/module path remains a compatibility fallback for old
+     * boot media. */
+    {
+        const uint8_t *embedded;
+        uint32_t embedded_size;
+        if (aic8800dc_embedded_firmware(name, &embedded, &embedded_size)) {
+            buffer = kmalloc(embedded_size);
+            if (!buffer)
+                return -ENOMEM;
+            memcpy(buffer, embedded, embedded_size);
+            *data = buffer;
+            *size = embedded_size;
+            return 0;
+        }
+    }
 
     {
         char path[128];

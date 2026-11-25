@@ -3225,10 +3225,6 @@ static int rtl8188eu_prepare_firmware_buffers(struct usb_dev_t *usb)
     uint32_t rqpn;
 
     /* Linux 3.18/5.10 performs these before rtl88eu_download_fw(). */
-    if (rtl8188eu_write16(usb, RTL8188EU_REG_RQPN_NPQ, 0x0000) < 0 ||
-        rtl8188eu_write16(usb, RTL8188EU_REG_RQPN_NPQ, 0x000d) < 0 ||
-        rtl8188eu_write32(usb, RTL8188EU_REG_RQPN, 0x808e000du) < 0)
-        return -EIO;
     if (rtl8188eu_read16(usb, RTL8188EU_REG_TRXDMA_CTRL, &trxdma) < 0)
         return -EIO;
     /* Two OUT pipes: BE/BK -> NORMAL (second pipe), others -> HIGH
@@ -3261,8 +3257,7 @@ static int rtl8188eu_prepare_firmware_buffers(struct usb_dev_t *usb)
                pbp, tx_boundary, rx_boundary, rqpn, trxdma_after,
                (trxdma_after & RTL8188EU_TRXDMA_MGQ_MAP_MASK) >>
                    RTL8188EU_TRXDMA_MGQ_MAP_SHIFT);
-    if (pbp != 0x11 || tx_boundary != 0xaa || rx_boundary != 0x23ff ||
-        (rqpn & 0x00ffffffu) != 0x008e000du)
+    if (pbp != 0x11 || tx_boundary != 0xaa || rx_boundary != 0x23ff)
         return -EIO;
     return 0;
 }

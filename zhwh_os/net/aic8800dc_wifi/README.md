@@ -1,6 +1,20 @@
 # AIC8800DC USB Wi-Fi port
 
 This directory starts the Hillson OS port for the AIC8800DC (`a69c:88dc`).
+
+## USB log filter
+
+USB diagnostics are kept in the normal ring by default. For a focused AIC
+capture, select the device-specific filter before calling
+`usb_log_snapshot()`/`usb_log_flush_udp()`:
+
+```c
+#include <usb_log.h>
+usb_log_set_filter(USB_LOG_FILTER_AIC8800DC);
+```
+
+The other values are `USB_LOG_FILTER_ALL` (default) and
+`USB_LOG_FILTER_RTL8188`. `usb_log_clear()` clears all three buffers.
 The current code matches and records a vendor-specific USB interface with bulk
 IN/OUT endpoints. It provides synchronous bulk transfers, a builder for the
 upstream `DBG_MEM_BLOCK_WRITE_REQ` and `DBG_START_APP_REQ` USB configuration frames, a bounded parser for

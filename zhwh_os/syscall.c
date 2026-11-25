@@ -29,6 +29,7 @@ static uint32_t graph_trace_clock(void)
 
 #define SYS_USB_INIT 83
 #define SYS_USB_LOG_SAVE 84
+#define SYS_USB_LOG_PAGE 90
 #define SYS_USB_STATUS 85
 #define SYS_USB_LOG_DISPLAY 86
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
@@ -2840,6 +2841,35 @@ void syscall_dispatch(struct trapframe *tf) {
                 }
                 ls = i + 1;
             }
+            ubuf[out] = 0;
+            tf->eax = out;
+            break;
+        }
+        case SYS_USB_LOG_PAGE: {
+            char *ubuf = (char *)tf->ebx;
+            int maxlen = (int)tf->ecx;
+            int offset = (int)tf->edx;
+            extern void usb_log_snapshot(void);
+            extern void *usb_log_get_buf(void);
+            extern int usb_log_get_size(void);
+            if (!ubuf || maxlen <= 1 || offset < 0) {
+                tf->eax = -1;
+                break;
+            }
+            /* Freeze the ring snapshot on the first page; later page reads
+             * continue through that same oldest-to-newest byte sequence. */
+            if (offset == 0)
+                usb_log_snapshot();
+            char *kbuf = (char *)usb_log_get_buf();
+            int klen = usb_log_get_size();
+            if (!kbuf || offset >= klen) {
+                ubuf[0] = 0;
+                tf->eax = 0;
+                break;
+            }
+            int out = 0;
+            while (offset < klen && out < maxlen - 1)
+                ubuf[out++] = kbuf[offset++];
             ubuf[out] = 0;
             tf->eax = out;
             break;
