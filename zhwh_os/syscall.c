@@ -51,6 +51,7 @@ static uint32_t graph_trace_clock(void)
 #define SYS_WIFI_FW_CHUNK 38
 #define SYS_WIFI_FW_END 39
 #define SYS_WIFI_LOAD_FIRMWARE 40
+#define SYS_WIFI_CONNECT_LOG 54
 //#define SYS_EXECV 41  // ????????????
 #define SYS_NET_BIND 52       // ???? ?????? UDP ??????
 #define SYS_NET_RECV_UDP 53    // ???? ?????? UDP ??????
@@ -2845,6 +2846,9 @@ void syscall_dispatch(struct trapframe *tf) {
             tf->eax = out;
             break;
         }
+        case SYS_WIFI_CONNECT_LOG:
+            tf->eax = rtl8188eu_wifi_set_connect_log((int)arg1);
+            break;
         case SYS_USB_LOG_PAGE: {
             char *ubuf = (char *)tf->ebx;
             int maxlen = (int)tf->ecx;

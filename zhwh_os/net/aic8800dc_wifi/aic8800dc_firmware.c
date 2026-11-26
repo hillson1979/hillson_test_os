@@ -11,6 +11,12 @@ extern void kfree(void *ptr);
 
 extern const uint8_t aic8800dc_fw_userconfig[];
 extern const uint32_t aic8800dc_fw_userconfig_size;
+extern const uint8_t aic8800dc_fw_patch[];
+extern const uint32_t aic8800dc_fw_patch_size;
+extern const uint8_t aic8800dc_fw_patch_u02[];
+extern const uint32_t aic8800dc_fw_patch_u02_size;
+extern const uint8_t aic8800dc_fw_tbl_u02[];
+extern const uint32_t aic8800dc_fw_tbl_u02_size;
 extern const uint8_t aic8800dc_fw_patch_ipc[];
 extern const uint32_t aic8800dc_fw_patch_ipc_size;
 extern const uint8_t aic8800dc_fw_patch_ipc_u02[];
@@ -29,6 +35,15 @@ static int aic8800dc_embedded_firmware(const char *name,
     if (!strcmp(name, "aic_userconfig_8800dc.txt")) {
         *data = aic8800dc_fw_userconfig;
         *size = aic8800dc_fw_userconfig_size;
+    } else if (!strcmp(name, "fmacfw_patch_8800dc.bin")) {
+        *data = aic8800dc_fw_patch;
+        *size = aic8800dc_fw_patch_size;
+    } else if (!strcmp(name, "fmacfw_patch_8800dc_u02.bin")) {
+        *data = aic8800dc_fw_patch_u02;
+        *size = aic8800dc_fw_patch_u02_size;
+    } else if (!strcmp(name, "fmacfw_patch_tbl_8800dc_u02.bin")) {
+        *data = aic8800dc_fw_tbl_u02;
+        *size = aic8800dc_fw_tbl_u02_size;
     } else if (!strcmp(name, "fmacfw_patch_8800dc_ipc.bin")) {
         *data = aic8800dc_fw_patch_ipc;
         *size = aic8800dc_fw_patch_ipc_size;

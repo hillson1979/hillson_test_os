@@ -130,6 +130,15 @@ void QTerminal::appendPrompt() {
     appendOutput("\n> ");
 }
 
+static int setConnectLogCapture(int enabled) {
+    int ret;
+    __asm__ volatile("int $0x80"
+                     : "=a"(ret)
+                     : "a"(54), "b"(enabled)
+                     : "memory", "cc");
+    return ret;
+}
+
 void QTerminal::showUsbLogPage() {
     static char ubuf[1024];
     int len;
@@ -211,11 +220,19 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  ping <ip>     - ping IP address\n");
         appendOutput("  wifi scan | wifi status | wifi disconnect\n");
         appendOutput("  wifi connect <ssid> <password> (quote SSID with spaces)\n");
+        appendOutput("  wifi connectlog <ssid> <password> - connect and page full USB log\n");
+        appendOutput("  connectlog    - page through the last connect USB log\n");
         appendOutput("  exec <path>   - run ELF program\n");
         return;
     }
     if (cmd[0]=='c' && cmd[1]=='l' && cmd[2]=='e' && cmd[3]=='a' && cmd[4]=='r') {
         m_bufLen = 0; m_buf[0] = 0;
+        return;
+    }
+    if (cmd[0]=='c' && cmd[1]=='o' && cmd[2]=='n' && cmd[3]=='n' && cmd[4]=='e' && cmd[5]=='c' && cmd[6]=='t' && cmd[7]=='l' && cmd[8]=='o' && cmd[9]=='g' && cmd[10]==0) {
+        m_usbLogOffset = 0;
+        m_usbLogPaging = true;
+        showUsbLogPage();
         return;
     }
     if (cmd[0]=='e' && cmd[1]=='c' && cmd[2]=='h' && cmd[3]=='o') {
@@ -275,7 +292,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         }
         return;
     }
-if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cmd[4]==' ')) {
+    if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cmd[4]==' ')) {
         const char *a = cmd + 4; while (*a == ' ') a++;
         if (a[0]=='s' && a[1]=='c' && a[2]=='a' && a[3]=='n' && a[4]==0) {
             appendOutput("Scanning Wi-Fi channel 1 (sample mode)...\n");
@@ -292,12 +309,24 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         if (a[0]=='d' && a[1]=='i' && a[2]=='s' && a[3]=='c' && a[4]=='o' && a[5]=='n' && a[6]=='n' && a[7]=='e' && a[8]=='c' && a[9]=='t' && a[10]==0) {
             appendOutput(wifi_disconnect()==0 ? "Wi-Fi disconnected.\n" : "Wi-Fi adapter is absent.\n"); return;
         }
-        if (a[0]=='c' && a[1]=='o' && a[2]=='n' && a[3]=='n' && a[4]=='e' && a[5]=='c' && a[6]=='t' && a[7]==' ') {
-            char ssid[33], password[64]; int si=0, pi=0; a+=8; while(*a==' ')a++;
+        int captureConnectLog = 0;
+        if (a[0]=='c' && a[1]=='o' && a[2]=='n' && a[3]=='n' && a[4]=='e' && a[5]=='c' && a[6]=='t' && a[7]=='l' && a[8]=='o' && a[9]=='g' && a[10]==' ') {
+            captureConnectLog = 1;
+            a += 10;
+        } else if (a[0]=='c' && a[1]=='o' && a[2]=='n' && a[3]=='n' && a[4]=='e' && a[5]=='c' && a[6]=='t' && a[7]==' ') {
+            a += 8;
+        } else {
+            appendOutput("Usage: wifi scan | wifi connect <ssid> <password> | wifi connectlog <ssid> <password> | wifi status | wifi disconnect\n");
+            return;
+        }
+        {
+            char ssid[33], password[64]; int si=0, pi=0; while(*a==' ')a++;
             if (*a=='"') { a++; while(*a && *a!='"' && si<32)ssid[si++]=*a++; if(*a=='"')a++; }
             else while(*a && *a!=' ' && si<32)ssid[si++]=*a++;
             ssid[si]=0; while(*a==' ')a++; while(*a && pi<63)password[pi++]=*a++; password[pi]=0;
             if (!si || !pi) { appendOutput("Usage: wifi connect <ssid> <password>\n"); return; }
+            if (captureConnectLog)
+                setConnectLogCapture(1);
             appendOutput("Connecting to "); appendOutput(ssid); appendOutput("...\n");
             int ret=wifi_connect(ssid,password); for(pi=0;pi<(int)sizeof(password);pi++)password[pi]=0;
             if(ret==0)appendOutput("Wi-Fi connected.\n");
@@ -305,9 +334,13 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
             else if(ret==-2)appendOutput("SSID not found.\n");
             else if(ret==-22)appendOutput("Invalid SSID or WPA2 password (8-63 characters).\n");
             else { appendOutput("Connection failed ret="); char errbuf[16]; decstr(ret, errbuf); appendOutput(errbuf); appendOutput(". Check Wi-Fi kernel log.\n"); }
+            if (captureConnectLog) {
+                m_usbLogOffset = 0;
+                m_usbLogPaging = true;
+                showUsbLogPage();
+            }
             return;
         }
-        appendOutput("Usage: wifi scan | wifi connect <ssid> <password> | wifi status | wifi disconnect\n"); return;
     }
     if (cmd[0]=='u' && cmd[1]=='s' && cmd[2]=='b' && cmd[3]==' ') {
         const char *a = cmd + 4; while (*a == ' ') a++;

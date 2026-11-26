@@ -4798,6 +4798,22 @@ static void rtl8188eu_log_connect_steps(const uint8_t *steps,
     }
 }
 
+static int rtl8188eu_connect_log_enabled;
+
+int rtl8188eu_wifi_set_connect_log(int enabled)
+{
+    rtl8188eu_connect_log_enabled = enabled ? 1 : 0;
+    if (rtl8188eu_connect_log_enabled) {
+        usb_log_set_filter(USB_LOG_FILTER_ALL);
+        usb_log_clear();
+        usb_printk("rtl8188eu: connect-only global USB log enabled; next connect starts fresh\n");
+    } else {
+        usb_log_set_filter(USB_LOG_FILTER_ALL);
+        usb_printk("rtl8188eu: connect-only log disabled\n");
+    }
+    return 0;
+}
+
 int rtl8188eu_wifi_connect(const char *ssid, const char *password)
 {
     unsigned int ssid_length = 0, password_length = 0, j;
@@ -4806,6 +4822,11 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
     int auth_passive_entry = 0;
     uint8_t connect_steps[32];
     unsigned int connect_step_count = 0;
+
+    if (rtl8188eu_connect_log_enabled) {
+        usb_log_set_filter(USB_LOG_FILTER_ALL);
+        usb_log_clear();
+    }
 
     if (!rtl8188eu.usb || !rtl8188eu.firmware_loaded) {
         usb_printk("rtl8188eu: connect rejected adapter/firmware not ready\n");

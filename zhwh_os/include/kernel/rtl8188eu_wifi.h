@@ -31,6 +31,7 @@ void rtl8188eu_usb_remove(struct usb_dev_t *usb);
 int rtl8188eu_load_firmware(const uint8_t *firmware, size_t length);
 int rtl8188eu_wifi_scan(void);
 int rtl8188eu_wifi_connect(const char *ssid, const char *password);
+int rtl8188eu_wifi_set_connect_log(int enabled);
 int rtl8188eu_wifi_disconnect(void);
 int rtl8188eu_wifi_status(void);
 void rtl8188eu_wifi_poll(void);

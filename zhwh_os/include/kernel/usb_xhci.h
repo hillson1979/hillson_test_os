@@ -476,6 +476,13 @@ struct xhci_dev_t {
     /* Device address bitmap */
     uint32_t            addr_bitmap[(XHCI_MAX_SLOTS / 32) + 1];
     uint32_t            init_port_cursor;
+    uint32_t            captured_device_count;
+    struct {
+        uint16_t vendor;
+        uint16_t product;
+        uint8_t port;
+        uint8_t address;
+    } captured_devices[32];
     uint8_t             init_port_phase;
     uint8_t             init_port_speed;
     uint8_t             init_port_reset_retries;

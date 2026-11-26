@@ -245,6 +245,8 @@ int printf(const char *fmt, ...) {
 #define SYS_WIFI_CONNECT 33
 #define SYS_WIFI_DISCONNECT 34
 #define SYS_WIFI_STATUS 35
+#define SYS_WIFI_CONNECT_LOG 54
+#define SYS_USB_LOG_PAGE 90
 #define SYS_WIFI_INIT 36
 #define SYS_WIFI_FW_BEGIN 37
 #define SYS_WIFI_FW_CHUNK 38
@@ -800,6 +802,28 @@ void *sbrk(int increment) {
         : "=a"(ret)
         : "a"(24), "b"(increment)
         : "memory"
+    );
+    return ret;
+}
+
+int wifi_connect_log(int enabled) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_WIFI_CONNECT_LOG), "b"(enabled)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
+int usb_log_page(char *buf, int maxlen, int offset) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_USB_LOG_PAGE), "b"(buf), "c"(maxlen), "d"(offset)
+        : "memory", "cc"
     );
     return ret;
 }

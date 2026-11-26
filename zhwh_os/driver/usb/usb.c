@@ -36,6 +36,7 @@
 #include <kernel/usb_xhci.h>
 #include <kernel/rtl8188eu_wifi.h>
 #include <kernel/aic8800dc_wifi.h>
+#include <usb_msc.h>
 #include <mm/kheap.h>
 
 extern void kernel_usb_status_line(const char *stage, const char *detail);
@@ -1297,9 +1298,23 @@ int usb_setup_device(struct usb_dev_t *dev, unsigned int addr)
             else if(iface->desc.class == 0x08 && iface->desc.subclass == 0x06)   // MSD
             {
                 found = 1;
-                usb_printk("usb: setting up Mass Storage Device (MSD)\n");
-                kernel_usb_msc_status_line("usb class", "mass storage detected");
-                res = init_msd(iface);
+                if (dev->vendor == AIC8800DC_USB_VENDOR_ID &&
+                    dev->product == AIC8800DC_USB_STORAGE_PRODUCT_ID) {
+                    /* The AIC8800DC first enumerates as a virtual CD-ROM.
+                     * Eject it (same as the upstream udev rule) so the
+                     * chip re-enumerates as the WLAN device; the xHCI
+                     * poll loop then probes it again as 0x88dc. */
+                    usb_printk("usb: AIC8800DC mass-storage mode; "
+                               "ejecting to switch to WLAN\n");
+                    kernel_usb_msc_status_line("usb class",
+                                               "AIC8800DC storage mode - ejecting");
+                    res = usb_msd_eject(iface);
+                    xhci_request_msc_port_rescan();
+                } else {
+                    usb_printk("usb: setting up Mass Storage Device (MSD)\n");
+                    kernel_usb_msc_status_line("usb class", "mass storage detected");
+                    res = init_msd(iface);
+                }
             }
             else if(iface->desc.class == 0x03)
             {

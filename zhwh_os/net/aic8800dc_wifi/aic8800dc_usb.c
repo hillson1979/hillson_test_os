@@ -8,10 +8,6 @@ static struct usb_dev_t *aic8800dc_usb;
 static struct usb_interface_t *aic8800dc_iface;
 static enum aic8800dc_state aic8800dc_state = AIC8800DC_ABSENT;
 
-/* Addresses used by the upstream 8800DC firmware IPC loader. */
-#define AIC8800DC_ROM_FMAC_PATCH_ADDR 0x00180000u
-#define AIC8800DC_RAM_LMAC_FW_ADDR    0x00150000u
-
 static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
     { "fmacfw_patch_8800dc.bin",          AIC8800DC_ROM_FMAC_PATCH_ADDR },
     { "fmacfw_patch_8800dc_u02.bin",      AIC8800DC_ROM_FMAC_PATCH_ADDR },
@@ -31,9 +27,10 @@ static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
 #define AIC8800DC_TASK_DBG 1u
 #define AIC8800DC_DRV_TASK_ID 100u
 #define AIC8800DC_DBG_MEM_READ_REQ (AIC8800DC_TASK_DBG * 1024u)
+#define AIC8800DC_DBG_MEM_WRITE_REQ (AIC8800DC_TASK_DBG * 1024u + 2u)
 #define AIC8800DC_DBG_MEM_BLOCK_WRITE_REQ (AIC8800DC_TASK_DBG * 1024u + 11u)
+#define AIC8800DC_DBG_MEM_MASK_WRITE_REQ (AIC8800DC_TASK_DBG * 1024u + 17u)
 #define AIC8800DC_DBG_START_APP_REQ (AIC8800DC_TASK_DBG * 1024u + 13u)
-#define AIC8800DC_HOST_START_APP_AUTO 1u
 
 struct aic8800dc_lmac_msg {
     uint16_t id;
@@ -94,6 +91,54 @@ int aic8800dc_build_start_app_frame(uint32_t boot_address, uint32_t boot_type,
     memcpy(msg->param, &boot_address, sizeof(boot_address));
     memcpy(msg->param + 4u, &boot_type, sizeof(boot_type));
     *frame_size = 20u;
+    return 0;
+}
+
+int aic8800dc_build_mem_write32_frame(uint32_t address, uint32_t value,
+                                      void *frame, uint32_t frame_capacity,
+                                      uint32_t *frame_size)
+{
+    uint8_t *out = (uint8_t *)frame;
+    struct aic8800dc_lmac_msg *msg;
+
+    if (!out || !frame_size || frame_capacity < 20u)
+        return -EINVAL;
+    memset(out, 0, 20u);
+    out[0] = 16u;
+    out[2] = AIC8800DC_USB_TYPE_CFG;
+    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    msg->id = AIC8800DC_DBG_MEM_WRITE_REQ;
+    msg->dest_id = AIC8800DC_TASK_DBG;
+    msg->src_id = AIC8800DC_DRV_TASK_ID;
+    msg->param_len = 8u;
+    memcpy(msg->param, &address, sizeof(address));
+    memcpy(msg->param + 4u, &value, sizeof(value));
+    *frame_size = 20u;
+    return 0;
+}
+
+int aic8800dc_build_mem_mask_write_frame(uint32_t address, uint32_t mask,
+                                         uint32_t value, void *frame,
+                                         uint32_t frame_capacity,
+                                         uint32_t *frame_size)
+{
+    uint8_t *out = (uint8_t *)frame;
+    struct aic8800dc_lmac_msg *msg;
+
+    if (!out || !frame_size || frame_capacity < 24u)
+        return -EINVAL;
+    memset(out, 0, 24u);
+    out[0] = 20u;
+    out[2] = AIC8800DC_USB_TYPE_CFG;
+    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    msg->id = AIC8800DC_DBG_MEM_MASK_WRITE_REQ;
+    msg->dest_id = AIC8800DC_TASK_DBG;
+    msg->src_id = AIC8800DC_DRV_TASK_ID;
+    msg->param_len = 12u;
+    memcpy(msg->param, &address, sizeof(address));
+    memcpy(msg->param + 4u, &mask, sizeof(mask));
+    memcpy(msg->param + 8u, &value, sizeof(value));
+    *frame_size = 24u;
     return 0;
 }
 
@@ -274,13 +319,15 @@ static int aic8800dc_send_status_request(const void *frame, uint32_t frame_size,
     return 0;
 }
 
-static int aic8800dc_read_memory(uint32_t address, uint32_t *value)
+int aic8800dc_mem_read(uint32_t address, uint32_t *value)
 {
     uint8_t frame[16];
     uint8_t confirmation[8];
     uint32_t frame_size, confirmation_size, returned_address;
     int ret;
 
+    if (!value)
+        return -EINVAL;
     ret = aic8800dc_build_mem_read_frame(address, frame, sizeof(frame),
                                          &frame_size);
     if (ret < 0)
@@ -296,6 +343,45 @@ static int aic8800dc_read_memory(uint32_t address, uint32_t *value)
         return -EIO;
     memcpy(value, confirmation + 4u, sizeof(*value));
     return 0;
+}
+
+int aic8800dc_mem_write32(uint32_t address, uint32_t value)
+{
+    uint8_t frame[20];
+    uint32_t frame_size;
+
+    if (aic8800dc_build_mem_write32_frame(address, value, frame,
+                                          sizeof(frame), &frame_size) < 0)
+        return -EINVAL;
+    return aic8800dc_send_status_request(
+        frame, frame_size, AIC8800DC_DBG_MEM_WRITE_REQ + 1u);
+}
+
+int aic8800dc_mem_mask_write(uint32_t address, uint32_t mask, uint32_t value)
+{
+    uint8_t frame[24];
+    uint32_t frame_size;
+
+    if (aic8800dc_build_mem_mask_write_frame(address, mask, value, frame,
+                                             sizeof(frame), &frame_size) < 0)
+        return -EINVAL;
+    return aic8800dc_send_status_request(
+        frame, frame_size, AIC8800DC_DBG_MEM_MASK_WRITE_REQ + 1u);
+}
+
+int aic8800dc_mem_block_write(uint32_t address, const void *data,
+                              uint32_t length)
+{
+    uint8_t frame[532];
+    uint32_t frame_size;
+
+    if (!data || !length || length > 512u)
+        return -EINVAL;
+    if (aic8800dc_build_mem_write_frame(address, data, length, frame,
+                                        sizeof(frame), &frame_size) < 0)
+        return -EINVAL;
+    return aic8800dc_send_status_request(
+        frame, frame_size, AIC8800DC_DBG_MEM_BLOCK_WRITE_REQ + 1u);
 }
 
 int aic8800dc_upload_firmware(const char *name)
@@ -350,52 +436,6 @@ int aic8800dc_upload_firmware(const char *name)
     return 0;
 }
 
-static int aic8800dc_upload_patch_table(const char *name)
-{
-    void *data;
-    uint32_t size, base, offset, address, value, frame_size;
-    uint8_t frame[532];
-    int ret;
-
-    if (aic8800dc_firmware_load(name, &data, &size) < 0)
-        return -EIO;
-    if (size < 128u || (size & 3u)) {
-        aic8800dc_firmware_release(data);
-        return -EINVAL;
-    }
-    memcpy(&base, data, sizeof(base));
-    usb_printk("aic8800dc: applying patch table %s size=%u base=0x%08x\n",
-               name, size, base);
-    ret = aic8800dc_build_mem_write_frame(base, data, 128u,
-                                          frame, sizeof(frame), &frame_size);
-    if (ret < 0)
-        goto out;
-    ret = aic8800dc_send_status_request(
-        frame, frame_size, AIC8800DC_DBG_MEM_BLOCK_WRITE_REQ + 1u);
-    if (ret < 0)
-        goto out;
-    for (offset = 128u; offset + 8u <= size; offset += 8u) {
-        memcpy(&address, (uint8_t *)data + offset, sizeof(address));
-        memcpy(&value, (uint8_t *)data + offset + 4u, sizeof(value));
-        ret = aic8800dc_build_mem_write_frame(address, &value, 4u,
-                                              frame, sizeof(frame),
-                                              &frame_size);
-        if (ret < 0)
-            goto out;
-        ret = aic8800dc_send_status_request(
-            frame, frame_size, AIC8800DC_DBG_MEM_BLOCK_WRITE_REQ + 1u);
-        if (ret < 0)
-            goto out;
-    }
-out:
-    aic8800dc_firmware_release(data);
-    if (ret == 0)
-        usb_printk("aic8800dc: patch table %s complete\n", name);
-    else
-        usb_printk("aic8800dc: patch table %s failed (%d)\n", name, ret);
-    return ret;
-}
-
 int aic8800dc_start_firmware(uint32_t boot_address, uint32_t boot_type)
 {
     uint8_t frame[20];
@@ -416,47 +456,6 @@ int aic8800dc_start_firmware(uint32_t boot_address, uint32_t boot_type)
                        ret);
         return ret;
     }
-}
-
-static int aic8800dc_boot_default_firmware(void)
-{
-    uint32_t rom_id;
-    const char *patch_name;
-    int ret;
-
-    ret = aic8800dc_read_memory(0x00000004u, &rom_id);
-    if (ret < 0) {
-        usb_printk("aic8800dc: ROM ID read failed (%d)\n", ret);
-        return ret;
-    }
-    rom_id >>= 4;
-    usb_printk("aic8800dc: ROM revision=%u\n", rom_id);
-    if (rom_id == 0u)
-        patch_name = "fmacfw_patch_8800dc_ipc.bin";
-    else if (rom_id == 1u)
-        patch_name = "fmacfw_patch_8800dc_ipc_u02.bin";
-    else {
-        usb_printk("aic8800dc: unsupported ROM revision=%u\n", rom_id);
-        return -ENODEV;
-    }
-    usb_printk("aic8800dc: selected FMAC patch %s\n", patch_name);
-
-    ret = aic8800dc_upload_firmware(patch_name);
-    if (ret < 0)
-        return ret;
-    if (rom_id == 1u) {
-        ret = aic8800dc_upload_patch_table(
-            "fmacfw_patch_tbl_8800dc_ipc_u02.bin");
-        if (ret < 0)
-            return ret;
-    }
-    ret = aic8800dc_upload_firmware("lmacfw_rf_8800dc.bin");
-    if (ret < 0)
-        return ret;
-    usb_printk("aic8800dc: starting LMAC at 0x%08x\n",
-               AIC8800DC_RAM_LMAC_FW_ADDR);
-    return aic8800dc_start_firmware(AIC8800DC_RAM_LMAC_FW_ADDR,
-                                    AIC8800DC_HOST_START_APP_AUTO);
 }
 
 const struct aic8800dc_firmware_part *aic8800dc_firmware_parts(uint32_t *count)
@@ -540,12 +539,12 @@ int aic8800dc_usb_probe(struct usb_interface_t *iface)
                    (iface->endpoint_out2->addr |
                     (iface->endpoint_out2->direction == USB_ENDPOINT_IN ? 0x80 : 0)) : 0,
                iface->endpoint_out2 ? iface->endpoint_out2->mps : 0);
-    if (aic8800dc_boot_default_firmware() < 0) {
-        usb_printk("aic8800dc: firmware upload/start failed\n");
+    if (aic8800dc_boot_sequence() < 0) {
+        usb_printk("aic8800dc: firmware boot sequence failed\n");
         aic8800dc_state = AIC8800DC_UNSUPPORTED;
         return -EIO;
     }
-    usb_printk("aic8800dc: default LMAC firmware uploaded and started\n");
+    usb_printk("aic8800dc: LMAC firmware boot sequence complete\n");
     return 0;
 }
 

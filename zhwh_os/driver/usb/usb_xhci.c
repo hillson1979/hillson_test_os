@@ -2865,8 +2865,11 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
             uint8_t ep_type = ed->attribs & 0x03;
             struct usb_endpoint_t *ep;
             struct usb_endpoint_t *tail;
+            /* Keep isochronous descriptors for accurate interface parsing,
+             * but do not create xHCI contexts for them yet. */
             if (ep_type != USB_ENDPOINT_BULK &&
-                ep_type != USB_ENDPOINT_INTERRUPT) {
+                ep_type != USB_ENDPOINT_INTERRUPT &&
+                ep_type != USB_ENDPOINT_ISOC) {
                 usb_printk("xhci: skip unsupported endpoint type=%d addr=0x%02x\n",
                            ep_type, ed->addr);
                 off += len;
@@ -2878,7 +2881,7 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
             ep->addr = ed->addr & 0x0F;
             ep->mps = ed->mps & 0x07FF;
             ep->interval = ed->interval;
-            ep->type = ed->attribs & 0x03;
+            ep->type = ep_type;
             ep->direction = (ed->addr & 0x80) ? USB_ENDPOINT_IN : USB_ENDPOINT_OUT;
             for (tail = dev->endpoints; tail->next; tail = tail->next) {}
             tail->next = ep;
@@ -2897,8 +2900,8 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
                          ep->direction == USB_ENDPOINT_OUT)
                     iface->endpoint_out2 = ep;
             }
-            usb_printk("xhci: async EP%d %s type=%d mps=%d interval=%d\n",
-                       ep->addr, ep->direction == USB_ENDPOINT_IN ? "IN" : "OUT",
+            usb_printk("xhci: async EP0x%02x type=%d mps=%d interval=%d\n",
+                       ed->addr,
                        ep->type, ep->mps, ep->interval);
         } else if (type == 0x21 && len >= 9) {
             /* HID descriptor: descriptor length follows the descriptor type
@@ -3152,6 +3155,14 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
         }
         xhci->flags |= XHCI_FLAG_PORTSENABLED;
         usb_printk("xhci: initial port scan complete\n");
+        usb_printk("usb: captured devices (VID:PID, port, address) count=%u\n",
+                   xhci->captured_device_count);
+        for (uint32_t n = 0; n < xhci->captured_device_count; n++)
+            usb_printk("usb: device[%u] %04x:%04x port=%u address=%u\n",
+                       n, xhci->captured_devices[n].vendor,
+                       xhci->captured_devices[n].product,
+                       xhci->captured_devices[n].port,
+                       xhci->captured_devices[n].address);
         return;
     }
 
@@ -3469,6 +3480,14 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
         xhci->init_usb->productid = d[15];
         xhci->init_usb->serialid = d[16];
         xhci->init_usb->configs = d[17];
+        if (xhci->captured_device_count <
+            sizeof(xhci->captured_devices) / sizeof(xhci->captured_devices[0])) {
+            uint32_t n = xhci->captured_device_count++;
+            xhci->captured_devices[n].vendor = xhci->init_usb->vendor;
+            xhci->captured_devices[n].product = xhci->init_usb->product;
+            xhci->captured_devices[n].port = xhci->init_port_cursor + 1;
+            xhci->captured_devices[n].address = xhci->init_usb->num;
+        }
         xhci->init_port_phase = 13;
         usb_printk("xhci: async Device Descriptor complete %x:%x configs=%d\n",
                    xhci->init_usb->vendor, xhci->init_usb->product,
@@ -4037,6 +4056,10 @@ static void xhci_out_transaction(struct usb_transaction_t *transaction)
 
     ep_id = xhci_transfer_ep_id(transfer);
     struct xhci_ring_t *tr = &xhci->slots[slot_id].ep_rings[ep_id];
+
+    if (XHCI_VERBOSE_TRACE)
+        usb_printk("xhci: OUT trans len=%d buf=%p ep=%d xfer_type=%d\n",
+                   transaction->len, transaction->buf, ep_id, transfer->type);
 
     if (!tr->ring) {
         usb_printk("%s: no transfer ring for OUT ep=%d\n", "xhci", ep_id);

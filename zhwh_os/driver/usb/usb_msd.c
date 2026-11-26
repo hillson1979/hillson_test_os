@@ -36,6 +36,7 @@
 #define SCSI_CMD_TEST_UNIT_READY        0x00
 #define SCSI_CMD_REQUEST_SENSE          0x03
 #define SCSI_CMD_INQUIRY                0x12
+#define SCSI_CMD_START_STOP             0x1B
 #define SCSI_CMD_READ_CAPACITY          0x25
 #define SCSI_CMD_READ                   0x28
 #define SCSI_CMD_WRITE                  0x2A
@@ -93,6 +94,14 @@ static void prep_scsi_cmd(struct usb_cmd_blk_wrapper_t *cbw,
             cbw->flags = 0x80;
             cbw->cblen = 6;
             CMD_BYTES8(0, 0, 0, 36, 0, 0, 0, 0);
+            break;
+
+        case SCSI_CMD_START_STOP:
+            /* LoEj=1, Start=0: eject the medium. */
+            cbw->len = 0;
+            cbw->flags = 0;
+            cbw->cblen = 6;
+            CMD_BYTES8(0, 0, 0, 0x02, 0, 0, 0, 0);
             break;
 
         case SCSI_CMD_READ_CAPACITY:
@@ -293,8 +302,60 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
     return check_scsi_cmd(iface, tag, statbuf);
 }
 
+int usb_msd_eject(struct usb_interface_t *iface)
+{
+    struct usb_cmd_blk_wrapper_t cbw;
+    struct usb_transfer_t transfer;
+    char statbuf[13];
+    uint32_t tag;
+    int ret;
 
-static int send_scsi_cmd_out(struct usb_interface_t *iface, 
+    if (!iface || !iface->endpoint_out || !iface->endpoint_in || !iface->usb)
+        return -EINVAL;
+
+    usb_printk("usb-msd: eject: START_STOP_UNIT (LoEj)\n");
+    tag = iface->cur_tag++;
+    prep_scsi_cmd(&cbw, tag, SCSI_CMD_START_STOP, 0, 0,
+                  iface->bytes_per_sector);
+
+    kernel_mutex_lock_infinite_wait(&iface->usb->lock);
+    usb_setup_transfer(iface->usb, iface->endpoint_out, &transfer,
+                       USB_TRANSFER_BULK);
+    usb_out_transaction(&transfer, 0, &cbw, 31);
+    usb_schedule_transfer(&transfer);
+    usb_wait_transfer(&transfer);
+    usb_delete_transfer(&transfer);
+    if (!transfer.success) {
+        usb_printk("usb-msd: eject CBW send failed\n");
+        kernel_mutex_unlock(&iface->usb->lock);
+        return -EIO;
+    }
+
+    /* The device re-enumerates as soon as it handles the eject; a failed
+     * CSW read after this point is not an error. */
+    usb_setup_transfer(iface->usb, iface->endpoint_in, &transfer,
+                       USB_TRANSFER_BULK);
+    usb_in_transaction(&transfer, 0, statbuf, 13);
+    usb_schedule_transfer(&transfer);
+    usb_wait_transfer(&transfer);
+    usb_delete_transfer(&transfer);
+    kernel_mutex_unlock(&iface->usb->lock);
+
+    if (transfer.success) {
+        ret = check_scsi_cmd(iface, tag, statbuf);
+        if (ret < 0)
+            usb_printk("usb-msd: eject CSW failed (%d)\n", ret);
+    } else {
+        usb_printk("usb-msd: eject CSW read failed; device may be "
+                   "re-enumerating\n");
+        ret = 0;
+    }
+    usb_printk("usb-msd: eject complete\n");
+    return ret;
+}
+
+
+static int send_scsi_cmd_out(struct usb_interface_t *iface,
                              uint8_t cmd, uint32_t lba, uint16_t __len,
                              void *buf, void *statbuf)
 {
