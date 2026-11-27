@@ -23,6 +23,8 @@
 #define SYS_LSEEK 23
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
 void *sbrk(int increment);
+#define SYS_GET_TIME 89
+unsigned int time_seconds(void);
 #define SYS_NET_PING 30  // 新增：网络 ping 系统调用
 #define SYS_NET_IFCONFIG 31  // 新增：网卡接口配置
 #define SYS_WIFI_SCAN 32    // WiFi 扫描
@@ -34,6 +36,8 @@ void *sbrk(int increment);
 #define SYS_WIFI_FW_CHUNK 38   // WiFi 固件加载：传输块
 #define SYS_WIFI_FW_END 39   // WiFi 固件加载：结束
 #define SYS_WIFI_LOAD_FIRMWARE 40 // WiFi 固件加载（完整）
+#define SYS_WIFI_CONNECT_LOG 54
+#define SYS_USB_LOG_PAGE 90
 #define SYS_NET_RECV_UDP 53    // 🔥 接收 UDP 数据
 //#define SYS_EXECV 41     // execv 系统调用（暂时禁用）
 #define SYS_LSPCI 42      // 🔥 新增：列出 PCI 设备
@@ -155,6 +159,8 @@ struct user_buf {
 int wifi_init(void);                      // WiFi 初始化
 int wifi_scan(void);                     // WiFi 扫描
 int wifi_connect(const char *ssid, const char *password);  // WiFi 连接
+int wifi_connect_log(int enabled);
+int usb_log_page(char *buf, int maxlen, int offset);
 int wifi_disconnect(void);               // WiFi 断开
 void wifi_status(void);                  // WiFi 状态
 

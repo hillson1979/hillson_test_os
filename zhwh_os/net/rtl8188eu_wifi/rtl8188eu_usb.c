@@ -35,6 +35,12 @@ static void rtl8188eu_log_reset_color(void)
  * definitions in this translation unit. */
 static int rtl8188eu_read16(struct usb_dev_t *usb, uint16_t reg,
                             uint16_t *value);
+static void rtl8188eu_dump_bytes(const char *label, const uint8_t *data,
+                                 unsigned int length);
+static void rtl8188eu_log_tx_state(struct usb_dev_t *usb, const char *tag);
+static void rtl8188eu_log_mgmt_tx_consume(struct usb_dev_t *usb,
+                                          const char *tag);
+static int rtl8188eu_clear_txdma_status(struct usb_dev_t *usb);
 
 #define RTL8188EU_USB_REQ_REGS  0x05
 #define RTL8188EU_USB_REQ_READ  0xC0
@@ -53,14 +59,22 @@ static int rtl8188eu_read16(struct usb_dev_t *usb, uint16_t reg,
 #define RTL8188EU_REG_TRXDMA_CTRL 0x010c
 #define RTL8188EU_REG_RQPN      0x0200
 #define RTL8188EU_REG_TDECTRL   0x0208
+#define RTL8188EU_REG_TXDMA_OFFSET_CHK 0x020c
 #define RTL8188EU_REG_TXDMA_STATUS 0x0210
 #define RTL8188EU_REG_TXPKT_EMPTY 0x041a
 #define RTL8188EU_REG_TX_RPT_CTRL 0x04ec
+#define RTL8188EU_REG_TX_RPT_TIME 0x04f0
 #define RTL8188EU_REG_TXPAUSE 0x0522
 #define RTL8188EU_REG_RQPN_NPQ  0x0214
 #define RTL8188EU_REG_TXPKTBUF_BCNQ_BDNY 0x0424
 #define RTL8188EU_REG_TXPKTBUF_MGQ_BDNY  0x0425
 #define RTL8188EU_REG_TXPKTBUF_WMAC_LBK_BF_HD 0x045d
+#define RTL8188EU_TRXDMA_MGQ_MAP_SHIFT  12
+#define RTL8188EU_TRXDMA_MGQ_MAP_MASK   (0x3u << RTL8188EU_TRXDMA_MGQ_MAP_SHIFT)
+#define RTL8188EU_MGQ_MAP              3u
+#if RTL8188EU_MGQ_MAP < 1u || RTL8188EU_MGQ_MAP > 3u
+#error "RTL8188EU_MGQ_MAP must be QUEUE_LOW..QUEUE_HIGH"
+#endif
 #define RTL8188EU_REG_RXDMA_AGG_PG_TH 0x0280
 #define RTL8188EU_REG_RXPKT_NUM       0x0284
 #define RTL8188EU_REG_RXDMA_STATUS    0x0288
@@ -186,9 +200,9 @@ static int rtl8188eu_read16(struct usb_dev_t *usb, uint16_t reg,
 #define RTL8188EU_MAX_SCAN_RESULTS    32
 #define RTL8188EU_MAX_SSID_LEN        32
 #define RTL8188EU_SCAN_HASH_BUCKETS   64
-#define RTL8188EU_AUTH_POLL_INTERVAL_US 2000u
-#define RTL8188EU_AUTH_TIMEOUT_POLLS    250u  /* 500 ms */
-#define RTL8188EU_AUTH_RETRY_POLLS     125u  /* 250 ms */
+#define RTL8188EU_AUTH_POLL_INTERVAL_US 1000u
+#define RTL8188EU_AUTH_TIMEOUT_POLLS    100u  /* 100 ms */
+#define RTL8188EU_AUTH_RETRY_POLLS      50u  /* 50 ms */
 #define RTL8188EU_BB_CCK_ENABLE       (1u << 24)
 #define RTL8188EU_BB_OFDM_ENABLE      (1u << 25)
 #define RTL8188EU_RXDMA_AGG_ENABLE    (1u << 2)
@@ -197,10 +211,13 @@ static int rtl8188eu_read16(struct usb_dev_t *usb, uint16_t reg,
 #define RTL8188EU_TXDW4_USE_RATE       (1u << 8)
 #define RTL8188EU_TXDW4_DISDATAFB      (1u << 10)
 #define RTL8188EU_TXDW3_EN_HWSEQ       (1u << 31)
+#define RTL8188EU_TXDW4_HW_SSN         (1u << 7)
 #define RTL8188EU_TXDW5_RTY_LMT_EN     (1u << 17)
 #define RTL8188EU_TXDW5_RTY_LMT_6      (6u << 18)
 #define RTL8188EU_TXDW5_RATE_1M        0u
+#define RTL8188EU_TXDMA_DROP_DATA_EN   (1u << 9)
 #define RTL8188EU_TXDW1_QSEL_MGNT      (0x12u << 8)
+#define RTL8188EU_TXDW1_RATE_ID_11B    (6u << 16)
 #define RTL8188EU_TXDW1_RATE_ID_11G    (5u << 16)
 #define RTL8188EU_DESC_RATE_1M         0
 #define RTL8188EU_TXDW2_SEC_TYPE_AES   (3u << 22)
@@ -281,6 +298,20 @@ static unsigned int rtl8188eu_rx_packets;
 static uint8_t rtl8188eu_scan_channel;
 static uint8_t rtl8188eu_connect_bssid[6];
 static volatile int rtl8188eu_auth_status = -1;
+enum rtl8188eu_auth_state {
+    RTL8188EU_AUTH_IDLE = 0,
+    RTL8188EU_AUTH_WAITING,
+    RTL8188EU_AUTH_SUCCESS,
+    RTL8188EU_AUTH_REJECTED,
+    RTL8188EU_AUTH_TIMEOUT,
+    RTL8188EU_AUTH_CANCELLED,
+    RTL8188EU_AUTH_TX_FAILED
+};
+static volatile enum rtl8188eu_auth_state rtl8188eu_auth_state =
+    RTL8188EU_AUTH_IDLE;
+/* Keep the AP's outstanding Authentication transaction-2 available for a
+ * following passive reconnect attempt. */
+static volatile int rtl8188eu_auth_replay_pending;
 static volatile int rtl8188eu_assoc_status = -1;
 static volatile uint16_t rtl8188eu_assoc_aid;
 static unsigned int rtl8188eu_auth_poll_pending;
@@ -293,12 +324,28 @@ static unsigned int rtl8188eu_auth_rx_target;
 static unsigned int rtl8188eu_auth_rx_target_beacon;
 static unsigned int rtl8188eu_auth_rx_target_probe;
 static unsigned int rtl8188eu_auth_rx_auth;
+static unsigned int rtl8188eu_auth_rx_bad_desc;
+static unsigned int rtl8188eu_auth_rx_bad_auth;
 static unsigned int rtl8188eu_auth_rx_target_logs;
 static int rtl8188eu_rx_poll_busy;
 static int rtl8188eu_auth_tx_started;
+static unsigned int rtl8188eu_connect_generation;
+static unsigned int rtl8188eu_auth_generation;
+static unsigned int rtl8188eu_auth_rx_seq_valid;
+static uint16_t rtl8188eu_auth_rx_seq_num;
+static uint8_t rtl8188eu_auth_rx_frag_num;
 static unsigned int rtl8188eu_auth_tx_attempts;
 static unsigned int rtl8188eu_auth_tx_success;
 static unsigned int rtl8188eu_auth_tx_failures;
+static unsigned int rtl8188eu_probe_tx_samples;
+static uint32_t rtl8188eu_probe_txdma_status;
+static uint32_t rtl8188eu_auth_txdma_status;
+static unsigned int rtl8188eu_auth_last_usb_length;
+static uint32_t rtl8188eu_auth_last_dw0;
+static uint32_t rtl8188eu_auth_last_dw1;
+static uint32_t rtl8188eu_auth_last_dw3;
+static uint32_t rtl8188eu_auth_last_dw4;
+static uint32_t rtl8188eu_auth_last_dw5;
 static unsigned int rtl8188eu_auth_tx_bytes;
 static int rtl8188eu_auth_tx_last_ret;
 static uint16_t rtl8188eu_auth_candidate_alg;
@@ -409,9 +456,8 @@ static void rtl8188eu_log_auth_tx_queue(const char *tag)
         rtl8188eu_auth_tx_empty_before = empty;
     else
         rtl8188eu_auth_tx_empty_after = empty;
-    usb_printk("rtl8188eu: auth TX queue %s TXPKT_EMPTY=%04x before=%04x after=%04x\n",
-               tag ? tag : "", empty, rtl8188eu_auth_tx_empty_before,
-               rtl8188eu_auth_tx_empty_after);
+    usb_printk("rtl8188eu: auth TX queue %s TXPKT_EMPTY=%04x\n",
+               tag ? tag : "", empty);
 }
 
 /* Poll only the transfer owned by this synchronous caller.  On xHCI,
@@ -432,7 +478,7 @@ static int rtl8188eu_wait_transfer(struct usb_transfer_t *transfer,
             rtl8188eu_rx_poll_busy = 0;
             return transfer->success ? 0 : -EIO;
         }
-        tick_delay(100);
+        tick_delay(10);
     }
 
     /* A stack-backed transfer cannot be returned while xHCI may still own
@@ -680,10 +726,16 @@ static void rtl8188eu_handle_connection_management(const uint8_t *frame,
                                                      unsigned int length)
 {
     uint8_t subtype;
+    int target_sa;
+    int target_bssid;
+    int target_da;
 
     if (length < 30)
         return;
     subtype = frame[0] & 0xf0;
+    target_sa = rtl8188eu_bssid_equal(frame + 10, rtl8188eu_connect_bssid);
+    target_bssid = rtl8188eu_bssid_equal(frame + 16, rtl8188eu_connect_bssid);
+    target_da = rtl8188eu_bssid_equal(frame + 4, rtl8188eu.mac_addr);
     if (subtype == 0xb0 || subtype == 0x10 || subtype == 0x30)
         usb_printk("rtl8188eu: RX management response subtype=%02x "
                    "addr2=%02x:%02x:%02x:%02x:%02x:%02x "
@@ -712,12 +764,35 @@ static void rtl8188eu_handle_connection_management(const uint8_t *frame,
      * The AP transmitter (addr2) is the authoritative identity here; do not
      * discard an otherwise valid response merely because addr1/addr3 is not
      * an exact copy of the interface/BSSID tuple. */
-    if (!rtl8188eu_bssid_equal(frame + 10, rtl8188eu_connect_bssid) &&
-        !rtl8188eu_bssid_equal(frame + 16, rtl8188eu_connect_bssid)) {
+    if (!target_sa && !target_bssid) {
         /* Frames from other APs are expected while the adapter is listening.
          * Do not emit one log line per ignored frame: this floods both the
          * console and USB log ring and hides the actual connection trace. */
         return;
+    }
+    if ((subtype == 0x10 || subtype == 0x30) &&
+        rtl8188eu.wifi_state == RTL8188EU_WIFI_ASSOCIATING) {
+        uint16_t status = rtl8188eu_get_le16(frame + 26);
+        uint16_t aid = rtl8188eu_get_le16(frame + 28) & 0x3fff;
+        uint16_t seq_ctrl = rtl8188eu_get_le16(frame + 22);
+        int retry = (frame[1] & 0x08) != 0;
+
+        usb_printk("rtl8188eu: ASSOC RX candidate fc=%02x%02x subtype=%02x "
+                   "retry=%d seq=%u status=%u aid=%u sa=%d bssid=%d "
+                   "da=%d\n", frame[0], frame[1], subtype, retry,
+                   seq_ctrl >> 4, status, aid, target_sa, target_bssid,
+                   target_da);
+        if (!target_da || (!target_sa && !target_bssid)) {
+            usb_printk("rtl8188eu: ignore association response from "
+                       "unexpected address\n");
+        } else if (rtl8188eu_assoc_status < 0) {
+            rtl8188eu_assoc_status = status;
+            rtl8188eu_assoc_aid = aid;
+            usb_printk("rtl8188eu: association response accepted "
+                       "subtype=%02x status=%d AID=%u retry=%d\n",
+                       subtype, rtl8188eu_assoc_status,
+                       rtl8188eu_assoc_aid, retry);
+        }
     }
     if (subtype == 0xb0 && rtl8188eu.wifi_state ==
         RTL8188EU_WIFI_AUTHENTICATING && rtl8188eu_auth_tx_started) {
@@ -762,17 +837,11 @@ static void rtl8188eu_handle_connection_management(const uint8_t *frame,
             /* The shared ieee80211 parser is authoritative for state. */
         } else if (rtl8188eu_auth_status < 0) {
             rtl8188eu_auth_status = status;
-            usb_printk("rtl8188eu: auth status accepted=%d\n",
-                       rtl8188eu_auth_status);
+            rtl8188eu_auth_state = status == 0 ?
+                RTL8188EU_AUTH_SUCCESS : RTL8188EU_AUTH_REJECTED;
+            usb_printk("rtl8188eu: auth status accepted=%d state=%d\n",
+                       rtl8188eu_auth_status, rtl8188eu_auth_state);
         }
-    } else if ((subtype == 0x10 || subtype == 0x30) &&
-               rtl8188eu.wifi_state == RTL8188EU_WIFI_ASSOCIATING) {
-        if (rtl8188eu_assoc_status < 0) {
-            rtl8188eu_assoc_status = rtl8188eu_get_le16(frame + 26);
-            rtl8188eu_assoc_aid = rtl8188eu_get_le16(frame + 28) & 0x3fff;
-        }
-        usb_printk("rtl8188eu: association response status=%d AID=%u\n",
-                   rtl8188eu_assoc_status, rtl8188eu_assoc_aid);
     }
 }
 
@@ -1008,7 +1077,9 @@ static size_t rtl8188eu_wrap_data_frame(uint8_t *packet, size_t capacity,
     uint8_t *frame;
     uint32_t txdw0;
     uint32_t txdw1;
+    uint32_t txdw3;
     uint32_t txdw4;
+    uint32_t txdw5;
     size_t frame_length = 24 + 8 + payload_length;
     size_t i;
 
@@ -1060,7 +1131,9 @@ static int rtl8188eu_net_send(net_device_t *dev, uint8_t *data,
         data + ETH_HDR_LEN, length - ETH_HDR_LEN, 1);
     if (!packet_length)
         return -EINVAL;
-    return rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out,
+    return rtl8188eu_bulk_out(&rtl8188eu,
+                              rtl8188eu.bulk_out2 ? rtl8188eu.bulk_out2 :
+                                                   rtl8188eu.bulk_out,
                               packet, packet_length);
 }
 
@@ -1435,9 +1508,34 @@ static int rtl8188eu_send_eapol_response(uint16_t key_info,
     packet_length = rtl8188eu_wrap_data_frame(
         packet, sizeof(packet), rtl8188eu_connect_bssid, 0x888e,
         eapol, 4 + eapol_length, 0);
-    if (!packet_length || rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out,
-                                              packet, packet_length) < 0)
+    if (!packet_length)
         return -EIO;
+    usb_printk("rtl8188eu: EAPOL TX frame key_info=%04x data=%u "
+               "replay=", key_info, key_data_length);
+    for (i = 0; i < 8; i++)
+        usb_printk("%02x", replay[i]);
+    usb_printk(" DA=%02x:%02x:%02x:%02x:%02x:%02x "
+               "SA=%02x:%02x:%02x:%02x:%02x:%02x len=%u\n",
+               rtl8188eu_connect_bssid[0], rtl8188eu_connect_bssid[1],
+               rtl8188eu_connect_bssid[2], rtl8188eu_connect_bssid[3],
+               rtl8188eu_connect_bssid[4], rtl8188eu_connect_bssid[5],
+               rtl8188eu.mac_addr[0], rtl8188eu.mac_addr[1],
+               rtl8188eu.mac_addr[2], rtl8188eu.mac_addr[3],
+               rtl8188eu.mac_addr[4], rtl8188eu.mac_addr[5], packet_length);
+    rtl8188eu_dump_bytes("EAPOL TX raw", packet + RTL8188EU_TX_DESC_SIZE,
+                         packet_length - RTL8188EU_TX_DESC_SIZE);
+    {
+        int tx_ret = rtl8188eu_bulk_out(&rtl8188eu,
+                                        rtl8188eu.bulk_out2 ?
+                                            rtl8188eu.bulk_out2 :
+                                            rtl8188eu.bulk_out,
+                                        packet, packet_length);
+        usb_printk("rtl8188eu: EAPOL TX bulk result=%d actual=%u\n",
+                   tx_ret, packet_length);
+        rtl8188eu_log_tx_state(rtl8188eu.usb, "after-EAPOL-TX");
+        if (tx_ret < 0)
+            return -EIO;
+    }
     usb_printk("rtl8188eu: sent EAPOL-Key response key_info=%04x data=%u\n",
                key_info, key_data_length);
     return 0;
@@ -1543,14 +1641,27 @@ static void rtl8188eu_handle_eapol(const uint8_t *frame, unsigned int length)
         rtl8188eu_eapol_key_data[i] = frame[body + 95 + i];
     rtl8188eu_eapol_key_data_length = key_data_length;
     if (message == 1) {
+        int derive_ret;
+        int tx_ret;
+
         for (i = 0; i < sizeof(rtl8188eu_eapol_anonce); i++)
             rtl8188eu_eapol_anonce[i] = frame[body + 13 + i];
-        rtl8188eu_make_snonce();
-        if (rtl8188eu_derive_ptk() < 0 ||
-            rtl8188eu_send_eapol_response(0x010a,
-                                          rtl8188eu_eapol_snonce,
-                                          rtl8188eu_eapol_replay_counter,
-                                          rsn_ie, sizeof(rsn_ie)) < 0) {
+        if (!rtl8188eu_ptk_ready)
+            rtl8188eu_make_snonce();
+        derive_ret = rtl8188eu_ptk_ready ? 0 : rtl8188eu_derive_ptk();
+        usb_printk("rtl8188eu: WPA2 M1 PTK ret=%d ready=%u\n",
+                   derive_ret, rtl8188eu_ptk_ready);
+        if (derive_ret < 0) {
+            rtl8188eu.last_error = -EIO;
+            return;
+        }
+        tx_ret = rtl8188eu_send_eapol_response(
+            0x010a, rtl8188eu_eapol_snonce,
+            rtl8188eu_eapol_replay_counter, rsn_ie, sizeof(rsn_ie));
+        usb_printk("rtl8188eu: WPA2 M2 TX ret=%d replay=%02x%02x\n",
+                   tx_ret, rtl8188eu_eapol_replay_counter[6],
+                   rtl8188eu_eapol_replay_counter[7]);
+        if (tx_ret < 0) {
             rtl8188eu.last_error = -EIO;
             return;
         }
@@ -1639,6 +1750,28 @@ static void rtl8188eu_log_tx_descriptor(const uint8_t *packet)
     }
 }
 
+static int rtl8188eu_validate_mgmt_tx_descriptor(const uint8_t *packet,
+                                                 unsigned int frame_length)
+{
+    uint32_t dw0;
+    uint32_t dw1;
+    uint32_t dw4;
+
+    if (!packet || frame_length < 24)
+        return -EINVAL;
+    dw0 = rtl8188eu_get_le32_early(packet);
+    dw1 = rtl8188eu_get_le32_early(packet + 4);
+    dw4 = rtl8188eu_get_le32_early(packet + 16);
+    if ((dw0 & 0x3fff) != frame_length ||
+        ((dw0 >> 16) & 0xff) != RTL8188EU_TX_DESC_SIZE ||
+        !(dw0 & (1u << 31)) ||
+        ((dw1 >> 8) & 0x1f) != 0x12 ||
+        !(dw4 & RTL8188EU_TXDW4_USE_RATE) ||
+        !rtl8188eu_txdesc_checksum_valid(packet))
+        return -EINVAL;
+    return 0;
+}
+
 static void rtl8188eu_parse_management_ies(const uint8_t *frame,
                                             unsigned int frame_length)
 {
@@ -1668,18 +1801,21 @@ static void rtl8188eu_parse_management_ies(const uint8_t *frame,
                                    rtl8188eu_connect_bssid) ||
              rtl8188eu_bssid_equal(common_info.addr3,
                                    rtl8188eu_connect_bssid)) &&
-            (rtl8188eu_get_le16(frame + 22) & 0x000f) == 0 &&
-            common_info.auth_algorithm == 0 &&
-            common_info.auth_transaction == 2) {
-            usb_printk("rtl8188eu: common 80211 auth response status=%u\n",
-                       common_info.status_code);
-            rtl8188eu_auth_status = common_info.status_code;
-        } else if (common_info.subtype == IEEE80211_STYPE_ASSOC_RESP &&
-                   rtl8188eu.wifi_state == RTL8188EU_WIFI_ASSOCIATING &&
-                   rtl8188eu_bssid_equal(common_info.addr2,
-                                         rtl8188eu_connect_bssid)) {
-            rtl8188eu_assoc_status = common_info.status_code;
-            rtl8188eu_assoc_aid = common_info.assoc_aid;
+             (rtl8188eu_get_le16(frame + 22) & 0x000f) == 0 &&
+             common_info.auth_algorithm == 0 &&
+             common_info.auth_transaction == 2) {
+             usb_printk("rtl8188eu: common 80211 auth response status=%u\n",
+                        common_info.status_code);
+             if (rtl8188eu_auth_status < 0) {
+                 rtl8188eu_auth_status = common_info.status_code;
+                 rtl8188eu_auth_state = common_info.status_code == 0 ?
+                     RTL8188EU_AUTH_SUCCESS : RTL8188EU_AUTH_REJECTED;
+                 usb_printk("rtl8188eu: common auth state=%d status=%d; "
+                            "continue=%s\n",
+                            rtl8188eu_auth_state, rtl8188eu_auth_status,
+                            common_info.status_code == 0 ? "association" :
+                            "failed");
+             }
         }
     }
     subtype = frame[0] & 0xf0;
@@ -1853,6 +1989,20 @@ static unsigned int rtl8188eu_parse_rx_item(const uint8_t *data,
     shift = (dw0 >> 24) & 0x03;
     frame_offset = 24 + driver_info_length + shift;
     rx_error_flags = dw0 & ((1u << 14) | (1u << 15));
+    if (rtl8188eu.wifi_state == RTL8188EU_WIFI_AUTHENTICATING &&
+        rtl8188eu_auth_tx_started) {
+        if (frame_offset > available || packet_length < 2 ||
+            packet_length > available - frame_offset) {
+            if (++rtl8188eu_auth_rx_bad_desc <= 2)
+                usb_printk("rtl8188eu: RX bad desc dw0=%08x usb=%u off=%u\n",
+                           dw0, available, frame_offset);
+        } else if (rx_error_flags &&
+                   (data[frame_offset] & 0xfc) == 0xb0) {
+            if (++rtl8188eu_auth_rx_bad_auth <= 2)
+                usb_printk("rtl8188eu: RX auth error dw0=%08x off=%u len=%u\n",
+                           dw0, frame_offset, packet_length);
+        }
+    }
 #if RTL8188EU_RX_DESCRIPTOR_DEBUG
     usb_printk("rtl8188eu: RX item available=%u pkt_len=%u "
                "drvinfo=%u shift=%u frame_offset=%u\n",
@@ -1878,7 +2028,7 @@ static unsigned int rtl8188eu_parse_rx_item(const uint8_t *data,
                        shift, frame_offset);
         return frame_offset + packet_length;
     }
-    if (frame_offset > available || !packet_length ||
+    if (frame_offset > available || packet_length < 2 ||
         packet_length > available - frame_offset) {
 #if RTL8188EU_RX_DESCRIPTOR_DEBUG
         usb_printk("rtl8188eu: RX item structurally invalid "
@@ -1912,34 +2062,53 @@ static unsigned int rtl8188eu_parse_rx_item(const uint8_t *data,
             rtl8188eu_auth_tx_started) {
             if (frame_type == RTL8188EU_IEEE80211_FTYPE_MGMT) {
                 uint8_t subtype = frame[0] & 0xf0;
-                static unsigned int auth_mgmt_hex_logs;
-
-                /* Dump the actual bytes at the parser's chosen MAC-header
-                 * offset.  This is intentionally before subtype filtering:
-                 * it exposes descriptor/shift mistakes even when FC does
-                 * not look like an authentication frame. */
-                if (auth_mgmt_hex_logs++ < 64) {
-                    unsigned int head = packet_length < 32 ?
-                        packet_length : 32;
-                    usb_printk("rtl8188eu: auth RX mgmt raw len=%u "
-                               "offset=%u dw0=%08x drvinfo=%u shift=%u "
-                               "fc=%02x%02x:",
-                               packet_length, frame_offset, dw0,
-                               driver_info_length, shift, frame[0], frame[1]);
-                    for (unsigned int i = 0; i < head; i++)
-                        usb_printk(" %02x", frame[i]);
-                    usb_printk("\n");
-                }
-                int from_target = packet_length >= 24 &&
+                static unsigned int auth_mgmt_candidate_logs;
+                int target_da = packet_length >= 24 &&
+                    rtl8188eu_bssid_equal(frame + 4, rtl8188eu.mac_addr);
+                int target_ap = packet_length >= 24 &&
                     (rtl8188eu_bssid_equal(frame + 10,
                                            rtl8188eu_connect_bssid) ||
                      rtl8188eu_bssid_equal(frame + 16,
                                            rtl8188eu_connect_bssid));
+                int target_rx = target_da && target_ap;
+
+                /* Only authentication/association frames are useful during
+                 * this phase.  Beacon/Probe traffic remains counted but is
+                 * deliberately kept out of the console log. */
+                if (target_rx && (subtype == 0xb0 || subtype == 0x10 ||
+                                  subtype == 0x30) &&
+                    auth_mgmt_candidate_logs++ < 128) {
+                    usb_printk("rtl8188eu: RX-AUTH-MGMT target=1 gen=%u fc=%04x "
+                               "subtype=%u len=%u retry=%u "
+                               "DA=%02x:%02x:%02x:%02x:%02x:%02x "
+                               "SA=%02x:%02x:%02x:%02x:%02x:%02x "
+                               "BSSID=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                                rtl8188eu_auth_generation, frame_control,
+                                (unsigned int)(subtype >> 4), packet_length,
+                                (frame[1] & 0x08) != 0,
+                                frame[4], frame[5], frame[6], frame[7],
+                                frame[8], frame[9], frame[10], frame[11],
+                                frame[12], frame[13], frame[14], frame[15],
+                                frame[16], frame[17], frame[18], frame[19],
+                                frame[20], frame[21]);
+                } else if (target_ap && !target_da &&
+                           (subtype == 0xb0 || subtype == 0x10 ||
+                            subtype == 0x30) &&
+                           auth_mgmt_candidate_logs < 128) {
+                    usb_printk("rtl8188eu: RX-AUTH-MGMT target=0 fc=%04x "
+                               "subtype=%u DA=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                               frame_control, (unsigned int)(subtype >> 4),
+                               frame[4], frame[5], frame[6], frame[7],
+                               frame[8], frame[9]);
+                    auth_mgmt_candidate_logs++;
+                }
 
                 rtl8188eu_auth_rx_mgmt++;
-                if (subtype == 0xb0)
-                    rtl8188eu_auth_rx_auth++;
-                if (from_target) {
+                if (subtype == 0xb0 && ++rtl8188eu_auth_rx_auth <= 2)
+                    usb_printk("rtl8188eu: RX auth dw0=%08x off=%u ap=%d da=%d\n",
+                               dw0, frame_offset, target_ap, target_da);
+                if (target_rx && (subtype == 0xb0 || subtype == 0x10 ||
+                                  subtype == 0x30)) {
                     uint8_t log_color = RTL8188EU_LOG_COLOR_OTHER_MGMT;
 
                     rtl8188eu_auth_rx_target++;
@@ -1956,10 +2125,11 @@ static unsigned int rtl8188eu_parse_rx_item(const uint8_t *data,
                         rtl8188eu_auth_rx_target_logs++ < 8 ||
                         (rtl8188eu_auth_rx_target % 50u) == 0) {
                         rtl8188eu_log_set_color(log_color);
-                        usb_printk("rtl8188eu: auth RX target fc=%02x%02x "
-                                   "len=%u DA=%02x:%02x:%02x:%02x:%02x:%02x "
+                        usb_printk("rtl8188eu: RX-AUTH-MGMT-FROM-AP fc=%02x%02x "
+                                   "to_sta=%u len=%u "
+                                   "DA=%02x:%02x:%02x:%02x:%02x:%02x "
                                    "SA=%02x:%02x:%02x:%02x:%02x:%02x\n",
-                                   frame[0], frame[1], packet_length,
+                                    frame[0], frame[1], target_rx, packet_length,
                                    frame[4], frame[5], frame[6], frame[7],
                                    frame[8], frame[9], frame[10], frame[11],
                                    frame[12], frame[13], frame[14], frame[15]);
@@ -1990,18 +2160,45 @@ static unsigned int rtl8188eu_parse_rx_item(const uint8_t *data,
                 uint16_t status = rtl8188eu_get_le16(frame + 28);
                 uint16_t seq_ctrl = rtl8188eu_get_le16(frame + 22);
                 unsigned int frag_num = seq_ctrl & 0x000f;
+                unsigned int seq_num = seq_ctrl >> 4;
                 int sa_match = rtl8188eu_bssid_equal(
                     frame + 10, rtl8188eu_connect_bssid);
                 int bssid_match = rtl8188eu_bssid_equal(
                     frame + 16, rtl8188eu_connect_bssid);
                 int da_match = rtl8188eu_bssid_equal(frame + 4,
                                                      rtl8188eu.mac_addr);
-                usb_printk("rtl8188eu: auth RX dispatch type=00 subtype=11 "
+                usb_printk("rtl8188eu: AUTH RX transaction-2 captured gen=%u "
+                           "type=00 subtype=11 "
                            "alg=%u transaction=%u status=%u sa=%d bssid=%d da=%d "
                            "seq_ctrl=%04x seq_num=%u frag=%u\n",
-                           algorithm, transaction, status, sa_match,
+                           rtl8188eu_auth_generation, algorithm, transaction,
+                           status, sa_match,
                            bssid_match, da_match, seq_ctrl,
                            (unsigned int)(seq_ctrl >> 4), frag_num);
+                if (!rtl8188eu_auth_rx_seq_valid) {
+                    rtl8188eu_auth_rx_seq_valid = 1;
+                    rtl8188eu_auth_rx_seq_num = (uint16_t)seq_num;
+                    rtl8188eu_auth_rx_frag_num = (uint8_t)frag_num;
+                    usb_printk("rtl8188eu: auth RX sequence first gen=%u "
+                               "sn=%u fn=%u retry=%u\n",
+                               rtl8188eu_auth_generation, seq_num, frag_num,
+                               (frame[1] & 0x08) != 0);
+                } else if (rtl8188eu_auth_rx_seq_num == seq_num &&
+                           rtl8188eu_auth_rx_frag_num == frag_num) {
+                    usb_printk("rtl8188eu: auth RX sequence duplicate gen=%u "
+                               "sn=%u fn=%u retry=%u\n",
+                               rtl8188eu_auth_generation, seq_num, frag_num,
+                               (frame[1] & 0x08) != 0);
+                } else {
+                    usb_printk("rtl8188eu: auth RX sequence changed gen=%u "
+                               "old_sn=%u old_fn=%u new_sn=%u new_fn=%u retry=%u\n",
+                               rtl8188eu_auth_generation,
+                               rtl8188eu_auth_rx_seq_num,
+                               rtl8188eu_auth_rx_frag_num,
+                               seq_num, frag_num, (frame[1] & 0x08) != 0);
+                    rtl8188eu_auth_rx_seq_num = (uint16_t)seq_num;
+                    rtl8188eu_auth_rx_frag_num = (uint8_t)frag_num;
+                }
                 /* Keep the last target candidate even when it is not the
                  * Open System response expected by this connection.  This
                  * mirrors nl80211's event payload and makes the final log
@@ -2022,9 +2219,13 @@ static unsigned int rtl8188eu_parse_rx_item(const uint8_t *data,
                     (sa_match || bssid_match) &&
                     rtl8188eu_auth_status < 0) {
                     rtl8188eu_auth_status = status;
-                    usb_printk("rtl8188eu: auth RX dispatch accepted "
-                               "status=%u auth_status=%d\n",
-                               status, rtl8188eu_auth_status);
+                    rtl8188eu_auth_state = status == 0 ?
+                        RTL8188EU_AUTH_SUCCESS : RTL8188EU_AUTH_REJECTED;
+                    usb_printk("rtl8188eu: AUTH RX transaction-2 accepted "
+                               "status=%u auth_status=%d state=%d; "
+                               "connect will continue to association\n",
+                               status, rtl8188eu_auth_status,
+                               rtl8188eu_auth_state);
                 } else if ((sa_match || bssid_match) &&
                            (algorithm != 0 || transaction != 2 ||
                             frag_num != 0)) {
@@ -2160,16 +2361,91 @@ static int rtl8188eu_bulk_out(struct rtl8188eu_device *dev,
 {
     struct usb_transfer_t transfer;
     static unsigned int management_tx_log_count;
+    static unsigned int probe_tx_log_count;
+    uint8_t *frame = NULL;
+    uint16_t frame_control = 0;
+    unsigned int frame_length = 0;
+    int log_management_tx = 0;
+    int probe_request = 0;
     int ret;
 
     if (!dev || !dev->usb || !endpoint || !buffer || !length)
         return -EINVAL;
+    if (length >= RTL8188EU_TX_DESC_SIZE + 24) {
+        frame = buffer + RTL8188EU_TX_DESC_SIZE;
+        frame_control = rtl8188eu_get_le16(frame);
+        if ((frame_control & RTL8188EU_IEEE80211_FCTL_TYPE_MASK) ==
+            RTL8188EU_IEEE80211_FTYPE_MGMT) {
+            frame_length = (unsigned int)(length - RTL8188EU_TX_DESC_SIZE);
+            probe_request = (frame_control & 0x00f0) == 0x40;
+            log_management_tx =
+                rtl8188eu.wifi_state == RTL8188EU_WIFI_AUTHENTICATING ||
+                rtl8188eu.wifi_state == RTL8188EU_WIFI_ASSOCIATING ||
+                (frame_control & 0x00f0) == 0xc0 ||
+                ((frame_control & 0x00f0) == 0x40 &&
+                 probe_tx_log_count++ < 2);
+            if (log_management_tx) {
+                usb_printk("rtl8188eu: TX-MGMT-ENDPOINT supplied=%u "
+                           "type=%u dir=%u mps=%u bound=%u bound2=%u "
+                           "slot=%u port=%u iface=%u match=%s\n",
+                           endpoint->addr, endpoint->type,
+                           endpoint->direction, endpoint->mps,
+                           dev->bulk_out ? dev->bulk_out->addr : 0xffu,
+                           dev->bulk_out2 ? dev->bulk_out2->addr : 0xffu,
+                           dev->usb->num, dev->usb->port,
+                           dev->iface ? dev->iface->desc.interfacenum : 0xffu,
+                           endpoint == dev->bulk_out ? "primary" :
+                           (endpoint == dev->bulk_out2 ? "secondary" :
+                            "unbound"));
+                usb_printk("rtl8188eu: TX-MGMT-USB submit fc=%04x "
+                           "subtype=%u len=%u EP=%u "
+                           "DA=%02x:%02x:%02x:%02x:%02x:%02x "
+                           "BSSID=%02x:%02x:%02x:%02x:%02x:%02x\n",
+                           frame_control,
+                           (unsigned int)((frame_control >> 4) & 0x0f),
+                           frame_length, endpoint->addr,
+                           frame[4], frame[5], frame[6], frame[7],
+                           frame[8], frame[9],
+                           frame[16], frame[17], frame[18], frame[19],
+                           frame[20], frame[21]);
+                usb_printk("rtl8188eu: TX-MGMT-DESC dw0=%08x dw1=%08x "
+                           "dw3=%08x dw4=%08x dw5=%08x dw7=%08x "
+                           "own=%u qsel=%u checksum=%s valid=%s\n",
+                           rtl8188eu_get_le32_early(buffer),
+                           rtl8188eu_get_le32_early(buffer + 4),
+                           rtl8188eu_get_le32_early(buffer + 12),
+                           rtl8188eu_get_le32_early(buffer + 16),
+                           rtl8188eu_get_le32_early(buffer + 20),
+                           rtl8188eu_get_le32_early(buffer + 28),
+                           !!(rtl8188eu_get_le32_early(buffer) & (1u << 31)),
+                           (rtl8188eu_get_le32_early(buffer + 4) >> 8) & 0x1f,
+                           rtl8188eu_txdesc_checksum_valid(buffer) ?
+                               "valid" : "bad",
+                           rtl8188eu_validate_mgmt_tx_descriptor(
+                               buffer, frame_length) == 0 ? "yes" : "no");
+                rtl8188eu_log_tx_state(dev->usb, "before-TX-MGMT");
+            }
+        }
+    }
     usb_setup_transfer(dev->usb, endpoint, &transfer, USB_TRANSFER_BULK);
-    usb_out_transaction(&transfer, 0, buffer, length);
-    rtl8188eu_log_xhci_transfer(&transfer, "setup");
+    if (usb_out_transaction(&transfer, 0, buffer, length) < 0) {
+        usb_delete_transfer(&transfer);
+        return -ENOMEM;
+    }
+    if (log_management_tx)
+        rtl8188eu_log_xhci_transfer(&transfer, "TX-MGMT-setup");
     usb_schedule_transfer(&transfer);
-    rtl8188eu_log_xhci_transfer(&transfer, "scheduled");
+    if (log_management_tx)
+        rtl8188eu_log_xhci_transfer(&transfer, "TX-MGMT-scheduled");
     ret = rtl8188eu_wait_transfer(&transfer, 50000);
+    if (ret == 0 && (!transfer.success ||
+                     transfer.actual_length != (uint16_t)length)) {
+        usb_printk("rtl8188eu: TX-MGMT-USB short/invalid completion "
+                   "actual=%u requested=%u success=%u\n",
+                   (unsigned int)transfer.actual_length,
+                   (unsigned int)length, transfer.success);
+        ret = -EIO;
+    }
     if (rtl8188eu.wifi_state == RTL8188EU_WIFI_AUTHENTICATING) {
         rtl8188eu_auth_tx_attempts++;
         rtl8188eu_auth_tx_bytes += (unsigned int)length;
@@ -2179,9 +2455,49 @@ static int rtl8188eu_bulk_out(struct rtl8188eu_device *dev,
         else
             rtl8188eu_auth_tx_failures++;
     }
-    rtl8188eu_log_xhci_transfer(&transfer,
-                                ret == 0 ? "completed" : "timeout");
-    if (length <= RTL8188EU_TX_DESC_SIZE + 96 &&
+    if (log_management_tx)
+        rtl8188eu_log_xhci_transfer(&transfer,
+                                    ret == 0 ? "TX-MGMT-completed" :
+                                    "TX-MGMT-failed");
+    if (log_management_tx) {
+        usb_printk("rtl8188eu: TX-MGMT-USB %s ret=%d success=%u "
+                   "actual=%u requested=%u (not an over-air confirmation)\n",
+                   ret == 0 ? "complete" : "failed",
+                   ret, transfer.success, (unsigned int)transfer.actual_length,
+                   (unsigned int)length);
+        if (ret == 0)
+            rtl8188eu_log_mgmt_tx_consume(dev->usb, "after-usb");
+        if (ret == 0) {
+            uint32_t txdma_status = 0;
+
+            if (rtl8188eu_read32(dev->usb, RTL8188EU_REG_TXDMA_STATUS,
+                                 &txdma_status) == 0 && txdma_status) {
+                if (probe_request) {
+                    rtl8188eu_probe_tx_samples++;
+                    rtl8188eu_probe_txdma_status |= txdma_status;
+                } else if (rtl8188eu.wifi_state ==
+                           RTL8188EU_WIFI_AUTHENTICATING) {
+                    rtl8188eu_auth_txdma_status = txdma_status;
+                }
+                usb_printk("rtl8188eu: TXDMA error after management TX "
+                           "status=%08x; clearing W1C\n", txdma_status);
+                if (rtl8188eu_clear_txdma_status(dev->usb) < 0)
+                    usb_printk("rtl8188eu: TXDMA error clear failed\n");
+            } else if (probe_request) {
+                rtl8188eu_probe_tx_samples++;
+            }
+            if (!probe_request && rtl8188eu.wifi_state ==
+                RTL8188EU_WIFI_AUTHENTICATING) {
+                rtl8188eu_auth_last_usb_length = (unsigned int)length;
+                rtl8188eu_auth_last_dw0 = rtl8188eu_get_le32_early(buffer);
+                rtl8188eu_auth_last_dw1 = rtl8188eu_get_le32_early(buffer + 4);
+                rtl8188eu_auth_last_dw3 = rtl8188eu_get_le32_early(buffer + 12);
+                rtl8188eu_auth_last_dw4 = rtl8188eu_get_le32_early(buffer + 16);
+                rtl8188eu_auth_last_dw5 = rtl8188eu_get_le32_early(buffer + 20);
+            }
+        }
+        rtl8188eu_log_tx_state(dev->usb, "after-TX-MGMT");
+    } else if (length <= RTL8188EU_TX_DESC_SIZE + 96 &&
         ((rtl8188eu.wifi_state == RTL8188EU_WIFI_AUTHENTICATING) ||
          management_tx_log_count++ < 4))
         usb_printk("rtl8188eu: bulk-out EP=%u requested=%u actual=%u "
@@ -2199,6 +2515,8 @@ static int rtl8188eu_bulk_out(struct rtl8188eu_device *dev,
 static void rtl8188eu_log_tx_state(struct usb_dev_t *usb, const char *tag)
 {
     uint32_t txdma = 0, hisr = 0;
+    uint16_t trxdma_ctrl = 0;
+    uint16_t txdma_offset_chk = 0;
     uint16_t empty = 0;
     uint8_t pause = 0;
     uint8_t rpt = 0;
@@ -2206,14 +2524,56 @@ static void rtl8188eu_log_tx_state(struct usb_dev_t *usb, const char *tag)
     if (!usb)
         return;
     if (rtl8188eu_read32(usb, RTL8188EU_REG_TXDMA_STATUS, &txdma) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_TRXDMA_CTRL,
+                         &trxdma_ctrl) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_TXDMA_OFFSET_CHK,
+                         &txdma_offset_chk) < 0 ||
         rtl8188eu_read16(usb, RTL8188EU_REG_TXPKT_EMPTY, &empty) < 0 ||
         rtl8188eu_read8(usb, RTL8188EU_REG_TXPAUSE, &pause) < 0 ||
         rtl8188eu_read8(usb, RTL8188EU_REG_TX_RPT_CTRL, &rpt) < 0 ||
         rtl8188eu_read32(usb, RTL8188EU_REG_HISR, &hisr) < 0)
         return;
-    usb_printk("rtl8188eu: TX state %s TXDMA_STATUS=%08x "
-               "TXPKT_EMPTY=%04x TXPAUSE=%02x TX_RPT_CTRL=%02x HISR=%08x\n",
-               tag ? tag : "", txdma, empty, pause, rpt, hisr);
+    usb_printk("rtl8188eu: %s TXPKT_EMPTY=%04x TXPAUSE=%02x\n",
+               tag ? tag : "", empty, pause);
+    usb_printk("rtl8188eu: %s TX_RPT_CTRL=%02x HISR=%08x\n",
+               tag ? tag : "", rpt, hisr);
+    usb_printk("rtl8188eu: %s TXDMA_STATUS=%08x OFFSET_CHK=%04x\n",
+               tag ? tag : "", txdma, txdma_offset_chk);
+    usb_printk("rtl8188eu: %s TRXDMA_CTRL=%04x mgq_map=%u\n",
+               tag ? tag : "", trxdma_ctrl,
+               (unsigned int)((trxdma_ctrl >> 12) & 0x3u));
+}
+
+/* USB completion only covers the host-controller transfer.  Give the MAC a
+ * short bounded window to consume a management descriptor and record whether
+ * the queue state changes.  This is diagnostic only; it does not fabricate an
+ * over-air completion or ACK. */
+static void rtl8188eu_log_mgmt_tx_consume(struct usb_dev_t *usb,
+                                          const char *tag)
+{
+    uint16_t first = 0, last = 0;
+    uint32_t txdma = 0;
+    uint8_t pause = 0;
+    unsigned int poll;
+
+    if (!usb || rtl8188eu_read16(usb, RTL8188EU_REG_TXPKT_EMPTY,
+                                 &first) < 0)
+        return;
+    last = first;
+    for (poll = 0; poll < 20; poll++) {
+        if (rtl8188eu_read16(usb, RTL8188EU_REG_TXPKT_EMPTY, &last) < 0 ||
+            rtl8188eu_read32(usb, RTL8188EU_REG_TXDMA_STATUS, &txdma) < 0 ||
+            rtl8188eu_read8(usb, RTL8188EU_REG_TXPAUSE, &pause) < 0)
+            break;
+        if (last != first)
+            break;
+        tick_delay(100);
+    }
+    usb_printk("rtl8188eu: TX-MGMT-CONSUME %s empty_before=%04x "
+               "empty_after=%04x changed=%u polls=%u "
+               "txdma=%08x txpause=%02x\n",
+               tag ? tag : "", first, last, last != first,
+               poll + 1u, txdma, pause);
 }
 
 static int rtl8188eu_clear_txdma_status(struct usb_dev_t *usb)
@@ -2243,7 +2603,13 @@ static int rtl8188eu_bulk_in_start(struct rtl8188eu_device *dev,
         return -EINVAL;
     A_memset(buffer, 0, length);
     usb_setup_transfer(dev->usb, dev->bulk_in, transfer, USB_TRANSFER_BULK);
-    usb_in_transaction(transfer, 0, buffer, length);
+    if (usb_in_transaction(transfer, 0, buffer, length) < 0) {
+        /* The HC could not queue the IN request (e.g. DMA buffer alloc
+         * failed).  Treating this as armed would make the caller wait
+         * for a completion that can never arrive. */
+        usb_delete_transfer(transfer);
+        return -ENOMEM;
+    }
     usb_schedule_transfer(transfer);
     return 0;
 }
@@ -2312,6 +2678,27 @@ static int rtl8188eu_stop_rx(void)
     rtl8188eu_rx_poll_busy = 0;
     usb_printk("rtl8188eu: RX stop done\n");
     return 0;
+}
+
+/* The scan and connect commands share the same USB Bulk-IN transfer.  A
+ * cancelled xHCI TD can report its release slightly after stop_rx() returns,
+ * so connect must establish ownership explicitly before changing channel or
+ * submitting Authentication. */
+static int rtl8188eu_wait_rx_owner_idle(unsigned int limit)
+{
+    extern void usb_poll_hid_interrupts(void);
+    unsigned int poll;
+
+    for (poll = 0; poll < limit; poll++) {
+        if (!rtl8188eu_rx_armed && !rtl8188eu_rx_poll_busy)
+            return 0;
+        usb_poll_interrupts();
+        usb_poll_hid_interrupts();
+        tick_delay(1000);
+    }
+    usb_printk("rtl8188eu: RX owner barrier timeout armed=%u busy=%u\n",
+               rtl8188eu_rx_armed, rtl8188eu_rx_poll_busy);
+    return -EBUSY;
 }
 
 /* Quiesce a failed connection so queued frames cannot remain on the air.
@@ -2470,7 +2857,7 @@ static size_t rtl8188eu_build_probe_request(uint8_t *packet, size_t capacity,
     frame[33] = 0x00;
 
     txdw0 = (uint32_t)frame_len | (RTL8188EU_TX_DESC_SIZE << 16) |
-            (1u << 24) | /* Broadcast/multicast frame. */
+            //(1u << 24) | /* Broadcast/multicast frame. */
             (1u << 26) | (1u << 27) | (1u << 31);
     txdw1 = (0x12u << 8); /* Management queue selector. */
     txdw4 = RTL8188EU_DESC_RATE_1M | RTL8188EU_TXDW4_HWSEQ_EN |
@@ -2493,7 +2880,9 @@ static size_t rtl8188eu_wrap_management_frame(uint8_t *packet,
 {
     uint32_t txdw0;
     uint32_t txdw1;
+    uint32_t txdw3;
     uint32_t txdw4;
+    uint32_t txdw5;
     unsigned int i;
 
     if (!packet || !frame || capacity < RTL8188EU_TX_DESC_SIZE + frame_len)
@@ -2503,15 +2892,16 @@ static size_t rtl8188eu_wrap_management_frame(uint8_t *packet,
         packet[RTL8188EU_TX_DESC_SIZE + i] = frame[i];
     txdw0 = (uint32_t)frame_len | (RTL8188EU_TX_DESC_SIZE << 16) |
             (1u << 26) | (1u << 27) | (1u << 31);
-    /* Use the same descriptor fields as the probe request path, which is
-     * already proven to transmit through this adapter and EP2.  Authentication
-     * is unicast, so the only DW0 difference is that BMC remains clear. */
-    txdw1 = RTL8188EU_TXDW1_QSEL_MGNT;
-    txdw4 = RTL8188EU_DESC_RATE_1M | RTL8188EU_TXDW4_HWSEQ_EN |
-            RTL8188EU_TXDW4_USE_RATE | RTL8188EU_TXDW4_DISDATAFB;
+    txdw1 = RTL8188EU_TXDW1_QSEL_MGNT | RTL8188EU_TXDW1_RATE_ID_11B;
+    txdw3 = RTL8188EU_TXDW3_EN_HWSEQ;
+    txdw4 = RTL8188EU_TXDW4_HW_SSN | RTL8188EU_TXDW4_USE_RATE;
+    txdw5 = RTL8188EU_TXDW5_RTY_LMT_EN |
+            RTL8188EU_TXDW5_RTY_LMT_6 | RTL8188EU_TXDW5_RATE_1M;
     rtl8188eu_put_le32(packet, txdw0);
     rtl8188eu_put_le32(packet + 4, txdw1);
+    rtl8188eu_put_le32(packet + 12, txdw3);
     rtl8188eu_put_le32(packet + 16, txdw4);
+    rtl8188eu_put_le32(packet + 20, txdw5);
     rtl8188eu_txdesc_checksum(packet);
     return RTL8188EU_TX_DESC_SIZE + frame_len;
 }
@@ -2520,10 +2910,33 @@ static size_t rtl8188eu_build_auth_request(uint8_t *packet, size_t capacity,
                                            const uint8_t bssid[6])
 {
     uint8_t frame[30];
+    unsigned int i;
     int frame_length = ieee80211_build_auth(frame, sizeof(frame),
                                              rtl8188eu.mac_addr, bssid);
 
     if (frame_length != (int)sizeof(frame))
+        return 0;
+    /* Do not let a generic management-frame builder silently put a Beacon or
+     * Probe frame on the Authentication TX path. */
+    if (frame[0] != 0xb0 || frame[1] != 0x00 ||
+        rtl8188eu_get_le16(frame + 24) != 0 ||
+        rtl8188eu_get_le16(frame + 26) != 1 ||
+        rtl8188eu_get_le16(frame + 28) != 0) {
+        usb_printk("rtl8188eu: AUTH TX validation failed fc=%02x%02x "
+                   "alg=%u transaction=%u status=%u\n",
+                   frame[0], frame[1], rtl8188eu_get_le16(frame + 24),
+                   rtl8188eu_get_le16(frame + 26),
+                   rtl8188eu_get_le16(frame + 28));
+        return 0;
+    }
+    for (i = 0; i < 6; i++) {
+        if (frame[4 + i] != bssid[i] || frame[10 + i] != rtl8188eu.mac_addr[i] ||
+            frame[16 + i] != bssid[i]) {
+            usb_printk("rtl8188eu: AUTH TX validation failed addresses\n");
+            return 0;
+        }
+    }
+    if (frame[22] != 0 || frame[23] != 0)
         return 0;
     return rtl8188eu_wrap_management_frame(packet, capacity,
                                             frame, (size_t)frame_length);
@@ -2649,19 +3062,69 @@ static int rtl8188eu_program_bssid(struct usb_dev_t *usb,
 static void rtl8188eu_log_channel_state(struct usb_dev_t *usb,
                                         const char *stage)
 {
+    uint16_t cr = 0;
+    uint16_t map0 = 0;
+    uint16_t map1 = 0;
+    uint16_t map2 = 0;
     uint8_t bw = 0;
     uint8_t data_sc = 0;
+    uint8_t msr = 0;
+    uint8_t txpause = 0;
+    uint8_t bssid[6];
     uint32_t rcr = 0;
     uint32_t hisr = 0;
 
     if (!usb || rtl8188eu_read8(usb, RTL8188EU_REG_BWOPMODE, &bw) < 0 ||
         rtl8188eu_read8(usb, RTL8188EU_REG_DATA_SC, &data_sc) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_CR, &cr) < 0 ||
+        rtl8188eu_read8(usb, RTL8188EU_REG_MSR, &msr) < 0 ||
+        rtl8188eu_read8(usb, RTL8188EU_REG_TXPAUSE, &txpause) < 0 ||
         rtl8188eu_read32(usb, RTL8188EU_REG_RCR, &rcr) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_RXFLTMAP0, &map0) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_RXFLTMAP1, &map1) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_RXFLTMAP2, &map2) < 0 ||
+        rtl8188eu_read(usb, RTL8188EU_REG_BSSID, bssid, sizeof(bssid)) < 0 ||
         rtl8188eu_read32(usb, RTL8188EU_REG_HISR, &hisr) < 0)
         return;
-    usb_printk("rtl8188eu: channel state %s BWOPMODE=%02x DATA_SC=%02x "
-               "RCR=%08x HISR=%08x\n",
-               stage ? stage : "", bw, data_sc, rcr, hisr);
+    usb_printk("rtl8188eu: channel state %s CR=%04x MSR=%02x "
+               "BWOPMODE=%02x DATA_SC=%02x TXPAUSE=%02x RCR=%08x "
+               "MAP0=%04x MAP1=%04x MAP2=%04x BSSID="
+               "%02x:%02x:%02x:%02x:%02x:%02x HISR=%08x\n",
+               stage ? stage : "", cr, msr, bw, data_sc, txpause, rcr,
+               map0, map1, map2, bssid[0], bssid[1], bssid[2], bssid[3],
+               bssid[4], bssid[5], hisr);
+}
+
+/* ACK frames are generated by the RTL8188 MAC, not by a USB TX packet.  Keep
+ * the exact hardware conditions visible at authentication time so a missing
+ * over-the-air ACK can be separated from an RX parser failure. */
+static void rtl8188eu_log_ack_config(struct usb_dev_t *usb, const char *stage)
+{
+    uint16_t cr = 0;
+    uint32_t rcr = 0;
+    uint8_t msr = 0;
+    uint8_t mac[6];
+    uint8_t bssid[6];
+    uint16_t map1 = 0;
+
+    if (!usb || rtl8188eu_read16(usb, RTL8188EU_REG_CR, &cr) < 0 ||
+        rtl8188eu_read8(usb, RTL8188EU_REG_MSR, &msr) < 0 ||
+        rtl8188eu_read32(usb, RTL8188EU_REG_RCR, &rcr) < 0 ||
+        rtl8188eu_read(usb, RTL8188EU_REG_MACID, mac, sizeof(mac)) < 0 ||
+        rtl8188eu_read(usb, RTL8188EU_REG_BSSID, bssid, sizeof(bssid)) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_RXFLTMAP1, &map1) < 0)
+        return;
+    usb_printk("rtl8188eu: ACK config %s CR=%04x TX=%u RX=%u MSR=%02x "
+               "RCR=%08x AAP=%u APM=%u AM=%u AB=%u MAP1=%04x "
+               "MAC=%02x:%02x:%02x:%02x:%02x:%02x "
+               "BSSID=%02x:%02x:%02x:%02x:%02x:%02x\n",
+               stage ? stage : "", cr,
+               !!(cr & RTL8188EU_CR_MACTXEN),
+               !!(cr & RTL8188EU_CR_MACRXEN), msr, rcr,
+               !!(rcr & RTL8188EU_RCR_AAP), !!(rcr & RTL8188EU_RCR_APM),
+               !!(rcr & RTL8188EU_RCR_AM), !!(rcr & RTL8188EU_RCR_AB), map1,
+               mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+               bssid[0], bssid[1], bssid[2], bssid[3], bssid[4], bssid[5]);
 }
 
 static void rtl8188eu_print_scan_results(void)
@@ -2764,19 +3227,22 @@ restore:
 static int rtl8188eu_prepare_firmware_buffers(struct usb_dev_t *usb)
 {
     uint16_t trxdma;
+    uint16_t trxdma_after;
     uint8_t pbp;
     uint8_t tx_boundary;
     uint16_t rx_boundary;
     uint32_t rqpn;
 
     /* Linux 3.18/5.10 performs these before rtl88eu_download_fw(). */
-    if (rtl8188eu_write16(usb, RTL8188EU_REG_RQPN_NPQ, 0x0000) < 0 ||
-        rtl8188eu_write16(usb, RTL8188EU_REG_RQPN_NPQ, 0x000d) < 0 ||
-        rtl8188eu_write32(usb, RTL8188EU_REG_RQPN, 0x808e000du) < 0)
-        return -EIO;
     if (rtl8188eu_read16(usb, RTL8188EU_REG_TRXDMA_CTRL, &trxdma) < 0)
         return -EIO;
-    trxdma = (uint16_t)((trxdma & 0x0007) | 0xfaf0);
+    /* Two OUT pipes: BE/BK -> NORMAL (second pipe), others -> HIGH
+     * (first pipe). One OUT pipe: all queues share HIGH. */
+    trxdma = (uint16_t)((trxdma & 0x0007) |
+                        (rtl8188eu.bulk_out2 ? 0xfaf0 : 0xfff0));
+    trxdma = (uint16_t)((trxdma & (uint16_t)~RTL8188EU_TRXDMA_MGQ_MAP_MASK) |
+        ((RTL8188EU_MGQ_MAP << RTL8188EU_TRXDMA_MGQ_MAP_SHIFT) &
+         RTL8188EU_TRXDMA_MGQ_MAP_MASK));
     if (rtl8188eu_write16(usb, RTL8188EU_REG_TRXDMA_CTRL, trxdma) < 0 ||
         rtl8188eu_write16(usb, RTL8188EU_REG_TRXFF_BNDY + 2, 0x23ff) < 0 ||
         rtl8188eu_write8(usb, RTL8188EU_REG_PBP, 0x11) < 0 ||
@@ -2785,7 +3251,9 @@ static int rtl8188eu_prepare_firmware_buffers(struct usb_dev_t *usb)
         rtl8188eu_write8(usb, RTL8188EU_REG_TXPKTBUF_WMAC_LBK_BF_HD,
                          0xaa) < 0 ||
         rtl8188eu_write8(usb, RTL8188EU_REG_TRXFF_BNDY, 0xaa) < 0 ||
-        rtl8188eu_write8(usb, RTL8188EU_REG_TDECTRL + 1, 0xaa) < 0)
+        rtl8188eu_write8(usb, RTL8188EU_REG_TDECTRL + 1, 0xaa) < 0 ||
+        rtl8188eu_read16(usb, RTL8188EU_REG_TRXDMA_CTRL,
+                         &trxdma_after) < 0)
         return -EIO;
     if (rtl8188eu_read8(usb, RTL8188EU_REG_PBP, &pbp) < 0 ||
         rtl8188eu_read8(usb, RTL8188EU_REG_TRXFF_BNDY, &tx_boundary) < 0 ||
@@ -2794,10 +3262,11 @@ static int rtl8188eu_prepare_firmware_buffers(struct usb_dev_t *usb)
         rtl8188eu_read32(usb, RTL8188EU_REG_RQPN, &rqpn) < 0)
         return -EIO;
     usb_printk("rtl8188eu: pre-FW buffers PBP=%02x TXBNDY=%02x "
-               "RXBNDY=%04x RQPN=%08x TRXDMA=%04x\n",
-               pbp, tx_boundary, rx_boundary, rqpn, trxdma);
-    if (pbp != 0x11 || tx_boundary != 0xaa || rx_boundary != 0x23ff ||
-        (rqpn & 0x00ffffffu) != 0x008e000du)
+               "RXBNDY=%04x RQPN=%08x TRXDMA=%04x MGQ=%u\n",
+               pbp, tx_boundary, rx_boundary, rqpn, trxdma_after,
+               (trxdma_after & RTL8188EU_TRXDMA_MGQ_MAP_MASK) >>
+                   RTL8188EU_TRXDMA_MGQ_MAP_SHIFT);
+    if (pbp != 0x11 || tx_boundary != 0xaa || rx_boundary != 0x23ff)
         return -EIO;
     return 0;
 }
@@ -3366,6 +3835,9 @@ static int rtl8188eu_read16(struct usb_dev_t *usb, uint16_t reg,
     if (ret < 0)
         return ret;
     *value = (uint16_t)data[0] | ((uint16_t)data[1] << 8);
+    if (reg == RTL8188EU_REG_TXDMA_OFFSET_CHK)
+        usb_printk("rtl8188eu: reg16 read reg=%04x bytes=%02x %02x value=%04x\n",
+                   reg, data[0], data[1], *value);
     return 0;
 }
 
@@ -3695,6 +4167,7 @@ static void rtl8188eu_log_efuse_sample(struct usb_dev_t *usb)
 static int rtl8188eu_initialize_mac(struct usb_dev_t *usb)
 {
     uint32_t rf_chnlbw;
+    uint16_t txdma_offset_chk;
 
     if (rtl8188eu_read_mac_address(usb, rtl8188eu.mac_addr) == 0) {
         usb_printk("rtl8188eu: MACID shadow valid; EFUSE read skipped\n");
@@ -3709,6 +4182,40 @@ static int rtl8188eu_initialize_mac(struct usb_dev_t *usb)
     if (rtl8188eu_initialize_tx_pages(usb) < 0)
         usb_printk("rtl8188eu: TX page setup not ready\n");
     rtl8188eu_log_tx_queue_state(usb);
+    /* Match the vendor HAL: malformed/redundant USB TX payload must be
+     * discarded before it can leave TXDMA in an error state. */
+    if (rtl8188eu_read16(usb, RTL8188EU_REG_TXDMA_OFFSET_CHK,
+                         &txdma_offset_chk) < 0) {
+        usb_printk("rtl8188eu: TXDMA offset check initial read failed\n");
+    } else if (rtl8188eu_write16(usb, RTL8188EU_REG_TXDMA_OFFSET_CHK,
+                                 txdma_offset_chk |
+                                 RTL8188EU_TXDMA_DROP_DATA_EN) < 0) {
+        usb_printk("rtl8188eu: TXDMA offset check write failed\n");
+    } else if (rtl8188eu_read16(usb, RTL8188EU_REG_TXDMA_OFFSET_CHK,
+                                &txdma_offset_chk) < 0) {
+        usb_printk("rtl8188eu: TXDMA offset check readback failed\n");
+    } else {
+        usb_printk("rtl8188eu: TXDMA_OFFSET_CHK readback=%04x drop_data=%u\n",
+                   txdma_offset_chk,
+                   !!(txdma_offset_chk & RTL8188EU_TXDMA_DROP_DATA_EN));
+    }
+    /* Match Linux HAL TX report setup: enable report generation and select
+     * station-mode report mode before management TX begins. */
+    {
+        uint8_t txrpt_ctrl = 0;
+        if (rtl8188eu_read8(usb, RTL8188EU_REG_TX_RPT_CTRL,
+                            &txrpt_ctrl) < 0 ||
+            rtl8188eu_write16(usb, RTL8188EU_REG_TX_RPT_TIME,
+                              0xcdf0) < 0 ||
+            rtl8188eu_write8(usb, RTL8188EU_REG_TX_RPT_CTRL,
+                             (uint8_t)(txrpt_ctrl | 0x03)) < 0 ||
+            rtl8188eu_write8(usb, RTL8188EU_REG_TX_RPT_CTRL + 1, 2) < 0) {
+            usb_printk("rtl8188eu: TX report setup failed\n");
+        } else {
+            usb_printk("rtl8188eu: TX report setup ctrl=%02x mode=2\n",
+                       (unsigned int)(txrpt_ctrl | 0x03));
+        }
+    }
     if (rtl8188eu_initialize_rx_filter(usb) < 0)
         usb_printk("rtl8188eu: RX filter setup failed\n");
     if (rtl8188eu_configure_rx_aggregation(usb) < 0)
@@ -4219,10 +4726,116 @@ int rtl8188eu_wifi_scan(void)
     return (int)rtl8188eu.scan_result_count;
 }
 
+enum rtl8188eu_connect_step {
+    RTL8188EU_CONNECT_STEP_INIT = 1,
+    RTL8188EU_CONNECT_STEP_RECONNECT_CHECK,
+    RTL8188EU_CONNECT_STEP_SCAN_HIT,
+    RTL8188EU_CONNECT_STEP_AP_BOUND,
+    RTL8188EU_CONNECT_STEP_TX_UNPAUSED,
+    RTL8188EU_CONNECT_STEP_CHANNEL_SET,
+    RTL8188EU_CONNECT_STEP_STA_MODE,
+    RTL8188EU_CONNECT_STEP_BSSID_SET,
+    RTL8188EU_CONNECT_STEP_MAC_ENABLED,
+    RTL8188EU_CONNECT_STEP_AUTH_RX_ARMED,
+    RTL8188EU_CONNECT_STEP_PASSIVE_AUTH_RX,
+    RTL8188EU_CONNECT_STEP_AUTH_TX_DONE,
+    RTL8188EU_CONNECT_STEP_AUTH_RETRY,
+    RTL8188EU_CONNECT_STEP_AUTH_PHASE1_TIMEOUT,
+    RTL8188EU_CONNECT_STEP_PASSIVE_PHASE2,
+    RTL8188EU_CONNECT_STEP_PASSIVE_TIMEOUT,
+    RTL8188EU_CONNECT_STEP_AUTH_ACCEPTED,
+    RTL8188EU_CONNECT_STEP_ASSOC_BUILT,
+    RTL8188EU_CONNECT_STEP_ASSOC_RX_ARMED,
+    RTL8188EU_CONNECT_STEP_ASSOC_TX_DONE,
+    RTL8188EU_CONNECT_STEP_ASSOC_ACCEPTED,
+    RTL8188EU_CONNECT_STEP_HANDSHAKE,
+    RTL8188EU_CONNECT_STEP_EAPOL_MSG1,
+    RTL8188EU_CONNECT_STEP_CONNECTED
+};
+
+static void rtl8188eu_record_connect_step(uint8_t *steps,
+                                          unsigned int *count,
+                                          enum rtl8188eu_connect_step step)
+{
+    if (steps && count && *count < 32)
+        steps[(*count)++] = (uint8_t)step;
+}
+
+static void rtl8188eu_log_connect_steps(const uint8_t *steps,
+                                         unsigned int count, int result)
+{
+    static const char *const names[] = {
+        "init", "reconnect-check", "scan-hit", "bind", "tx-unpause",
+        "channel", "sta-mode", "bssid", "mac-on", "auth-rx-arm",
+        "passive-rx", "auth-tx", "auth-retry", "auth-timeout",
+        "passive-phase2", "passive-timeout", "auth-rx-ok",
+        "assoc-build", "assoc-rx-arm", "assoc-tx", "assoc-rx-ok",
+        "handshake", "eapol1", "connected"
+    };
+    char summary[72];
+    unsigned int i;
+    unsigned int used = 0;
+
+    usb_printk("rtl8188eu: connect final ret=%d\n", result);
+    for (i = 0; i < count; i++) {
+        unsigned int id = steps[i];
+        unsigned int label_length = 0;
+        unsigned int n = 0;
+
+        if (!id || id > sizeof(names) / sizeof(names[0]))
+            continue;
+        while (names[id - 1][label_length])
+            label_length++;
+        if (used && used + label_length + 8 > 60) {
+                summary[used] = '\0';
+                usb_printk("rtl8188eu: connect reached: %s\n", summary);
+                used = 0;
+        }
+        if (used)
+            summary[used++] = ',';
+        summary[used++] = (char)('0' + ((i + 1) / 10));
+        summary[used++] = (char)('0' + ((i + 1) % 10));
+        summary[used++] = ':';
+        while (names[id - 1][n])
+            summary[used++] = names[id - 1][n++];
+    }
+    if (used) {
+        summary[used] = '\0';
+        usb_printk("rtl8188eu: connect reached: %s\n", summary);
+    } else {
+        usb_printk("rtl8188eu: connect reached: -\n");
+    }
+}
+
+static int rtl8188eu_connect_log_enabled;
+
+int rtl8188eu_wifi_set_connect_log(int enabled)
+{
+    rtl8188eu_connect_log_enabled = enabled ? 1 : 0;
+    if (rtl8188eu_connect_log_enabled) {
+        usb_log_set_filter(USB_LOG_FILTER_ALL);
+        usb_log_clear();
+        usb_printk("rtl8188eu: connect-only global USB log enabled; next connect starts fresh\n");
+    } else {
+        usb_log_set_filter(USB_LOG_FILTER_ALL);
+        usb_printk("rtl8188eu: connect-only log disabled\n");
+    }
+    return 0;
+}
+
 int rtl8188eu_wifi_connect(const char *ssid, const char *password)
 {
     unsigned int ssid_length = 0, password_length = 0, j;
     int scan_index;
+    int failed_auth_rx_path = 0;
+    int auth_passive_entry = 0;
+    uint8_t connect_steps[32];
+    unsigned int connect_step_count = 0;
+
+    if (rtl8188eu_connect_log_enabled) {
+        usb_log_set_filter(USB_LOG_FILTER_ALL);
+        usb_log_clear();
+    }
 
     if (!rtl8188eu.usb || !rtl8188eu.firmware_loaded) {
         usb_printk("rtl8188eu: connect rejected adapter/firmware not ready\n");
@@ -4233,7 +4846,7 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
     if (rtl8188eu.wifi_state == RTL8188EU_WIFI_SCANNING ||
         rtl8188eu.wifi_state == RTL8188EU_WIFI_AUTHENTICATING ||
         rtl8188eu.wifi_state == RTL8188EU_WIFI_ASSOCIATING ||
-        rtl8188eu.wifi_state == RTL8188EU_WIFI_WPA2_HANDSHAKE)
+         rtl8188eu.wifi_state == RTL8188EU_WIFI_WPA2_HANDSHAKE)
         return -EBUSY;
 
     /* ç€¹å¤Šåç’ï¼„ç•»é—€åž®å®³é”›å²„æ§»å§?NULL ç¼æ’³ç†¬ç“’å©„æ™« */
@@ -4249,6 +4862,8 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
 
     if (ssid_length == 0 || password_length < 8 || password_length > 63)
         return -EINVAL;
+    rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                  RTL8188EU_CONNECT_STEP_INIT);
 
     if (rtl8188eu.wifi_state == RTL8188EU_WIFI_CONNECTED) {
         if (rtl8188eu.connected_ssid_length == ssid_length) {
@@ -4267,19 +4882,38 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
     /* A failed attempt may have reached association on the AP.  Release
      * the old RX owner before notifying that peer or rebinding the target. */
     if (rtl8188eu.wifi_state == RTL8188EU_WIFI_FAILED) {
+        failed_auth_rx_path = rtl8188eu_auth_replay_pending ? 1 : 0;
+        usb_printk("rtl8188eu: reconnect cleanup generation=%u "
+                   "auth_state=%d auth_status=%d associated=%u\n",
+                   rtl8188eu_connect_generation, rtl8188eu_auth_state,
+                   rtl8188eu_auth_status, rtl8188eu.associated);
         if (rtl8188eu_stop_rx() < 0)
             return -EIO;
-        if (rtl8188eu.associated || rtl8188eu_auth_status == 0)
+        if (!failed_auth_rx_path && rtl8188eu_connect_generation > 0 &&
+            rtl8188eu_connection_binding_valid())
             rtl8188eu_send_deauth_for_reset();
         rtl8188eu_clear_connection_context();
         rtl8188eu_auth_tx_started = 0;
         rtl8188eu_auth_status = -1;
         rtl8188eu_assoc_status = -1;
+        rtl8188eu_auth_replay_pending = 0;
     }
+    auth_passive_entry = failed_auth_rx_path;
+    /* Scan owns the persistent RX transfer.  Do not start a connection until
+     * its cancellation/completion has been observed by the USB dispatcher. */
+    if (rtl8188eu_wait_rx_owner_idle(200) < 0) {
+        rtl8188eu.last_error = -EBUSY;
+        return -EBUSY;
+    }
+    usb_printk("rtl8188eu: scan-to-connect RX ownership clear\n");
+    rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                  RTL8188EU_CONNECT_STEP_RECONNECT_CHECK);
 
     scan_index = rtl8188eu_find_scanned_ssid((const uint8_t *)ssid,
                                              ssid_length);
     if (scan_index >= 0) {
+        rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                      RTL8188EU_CONNECT_STEP_SCAN_HIT);
         {
             uint8_t tx[RTL8188EU_TX_DESC_SIZE + 96];
             uint8_t txpause;
@@ -4287,6 +4921,8 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
             unsigned int poll;
 
             rtl8188eu_bind_connection_result((unsigned int)scan_index);
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_AP_BOUND);
             rtl8188eu_auth_tx_started = 0;
             if (!rtl8188eu_connection_binding_valid()) {
                 usb_printk("rtl8188eu: connect binding invalid before channel set\n");
@@ -4309,24 +4945,42 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                                   RTL8188EU_REG_TXPAUSE, 0x00) < 0 ||
                 rtl8188eu_read8(rtl8188eu.usb,
                                  RTL8188EU_REG_TXPAUSE, &txpause) < 0 ||
-                txpause != 0x00 ||
-                rtl8188eu_set_channel(
-                    rtl8188eu.usb,
-                    rtl8188eu.current_channel) < 0 ||
-                rtl8188eu_set_station_mode(rtl8188eu.usb) < 0 ||
-                rtl8188eu_program_bssid(rtl8188eu.usb, rtl8188eu_connect_bssid) < 0) {
+                txpause != 0x00) {
                 goto connect_failed;
             }
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_TX_UNPAUSED);
+            if (rtl8188eu_set_channel(rtl8188eu.usb,
+                                      rtl8188eu.current_channel) < 0)
+                goto connect_failed;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_CHANNEL_SET);
+            if (rtl8188eu_set_station_mode(rtl8188eu.usb) < 0)
+                goto connect_failed;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_STA_MODE);
+            if (rtl8188eu_program_bssid(rtl8188eu.usb,
+                                        rtl8188eu_connect_bssid) < 0)
+                goto connect_failed;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_BSSID_SET);
 
             /* disconnect() disables these engines; a fresh connect must
              * enable them even when reusing the existing scan snapshot. */
             if (rtl8188eu_enable_mac_tx_rx(rtl8188eu.usb) < 0)
                 goto connect_failed;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_MAC_ENABLED);
 
-            rtl8188eu_log_channel_state(rtl8188eu.usb, "before-auth");
+            //rtl8188eu_log_channel_state(rtl8188eu.usb, "before-auth");
 
-            tick_delay(10000);
+            //tick_delay(10000);
 
+            rtl8188eu_connect_generation++;
+            rtl8188eu_auth_generation = rtl8188eu_connect_generation;
+            usb_printk("rtl8188eu: connect generation=%u path=%s\n",
+                       rtl8188eu_auth_generation,
+                       failed_auth_rx_path ? "failed-auth-rx" : "normal");
             rtl8188eu_auth_status = -1;
             rtl8188eu_auth_poll_pending = 0;
             rtl8188eu_auth_poll_completions = 0;
@@ -4338,6 +4992,8 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
             rtl8188eu_auth_rx_target_beacon = 0;
             rtl8188eu_auth_rx_target_probe = 0;
             rtl8188eu_auth_rx_auth = 0;
+            rtl8188eu_auth_rx_bad_desc = 0;
+            rtl8188eu_auth_rx_bad_auth = 0;
             rtl8188eu_auth_rx_target_logs = 0;
             rtl8188eu_auth_tx_started = 0;
             rtl8188eu_auth_tx_attempts = 0;
@@ -4351,7 +5007,19 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
             rtl8188eu_auth_candidate_sa_match = 0;
             rtl8188eu_auth_candidate_bssid_match = 0;
             rtl8188eu_auth_candidate_da_match = 0;
+            rtl8188eu_auth_rx_seq_valid = 0;
+            rtl8188eu_auth_rx_seq_num = 0;
+            rtl8188eu_auth_rx_frag_num = 0;
+            rtl8188eu_auth_state = RTL8188EU_AUTH_WAITING;
             rtl8188eu.wifi_state = RTL8188EU_WIFI_AUTHENTICATING;
+
+            if (failed_auth_rx_path)
+                usb_printk("rtl8188eu: failed-auth-rx branch: "
+                           "capture AP transaction-2 for generation=%u\n",
+                           rtl8188eu_auth_generation);
+            else
+                usb_printk("rtl8188eu: normal branch: send transaction-1 "
+                           "and capture transaction-2\n");
 
             if (rtl8188eu_stop_rx() < 0)
                 goto connect_failed;
@@ -4362,32 +5030,95 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 !rtl8188eu_connection_binding_valid()) {
                 goto connect_failed;
             }
-            tx_length = rtl8188eu_build_auth_request(tx, sizeof(tx), rtl8188eu_connect_bssid);
-            if (!tx_length)
-                goto connect_failed;
-            rtl8188eu_log_auth_tx_queue("before");
-            rtl8188eu_auth_tx_started = 1;
-            rtl8188eu_log_set_color(RTL8188EU_LOG_COLOR_TX);
-            rtl8188eu_log_tx_descriptor(tx);
-            rtl8188eu_dump_bytes("AUTH TX descriptor and frame",
-                                 tx, (unsigned int)tx_length);
-            rtl8188eu_log_reset_color();
-            rtl8188eu_log_tx_state(rtl8188eu.usb, "before-auth-usb");
-            if (rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out,
-                                   tx, tx_length) < 0) {
+            /* Arm the persistent IN transfer before either management TX.
+             * The AP can answer Authentication/Association within a few
+             * hundred microseconds; the synchronous OUT waiter may latch an
+             * IN completion, which the state loop consumes after TX returns. */
+            if (rtl8188eu_arm_rx() < 0) {
+                usb_printk("rtl8188eu: connect RX arm failed before auth TX\n");
                 goto connect_failed;
             }
-            /* Submit the authentication frame before arming the persistent
-             * Bulk-IN TD.  Keeping both WiFi bulk endpoints outstanding
-             * during the first management TX can lose the EP-OUT completion
-             * in the current shared xHCI dispatcher.  The AP cannot answer
-             * before the OUT transaction has completed, so arming RX here
-             * does not discard an authentication response. */
-            if (rtl8188eu_arm_rx() < 0)
-                goto connect_failed;
-            tick_delay(1000);
-            rtl8188eu_log_tx_state(rtl8188eu.usb, "after-auth-usb");
-            rtl8188eu_log_auth_tx_queue("after");
+            usb_printk("rtl8188eu: auth RX armed before transaction-1 TX "
+                       "EP-IN=%u rx_armed=%u\n",
+                       rtl8188eu.bulk_in->addr, rtl8188eu_rx_armed);
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_AUTH_RX_ARMED);
+            tx_length = 0;
+            rtl8188eu_auth_tx_started = 1;
+            if (failed_auth_rx_path) {
+                /* Passive capture window: the AP may still owe this
+                 * connection a retransmission of the transaction-2 response
+                 * from the previous exchange.  Bound it; if nothing arrives,
+                 * fall through and run the normal exchange in this same
+                 * call instead of failing the attempt. */
+                usb_printk("rtl8188eu: failed-auth-rx: passive transaction-2 "
+                           "capture gen=%u\n", rtl8188eu_auth_generation);
+                rtl8188eu_record_connect_step(
+                    connect_steps, &connect_step_count,
+                    RTL8188EU_CONNECT_STEP_PASSIVE_AUTH_RX);
+                for (poll = 0;
+                     poll < RTL8188EU_AUTH_TIMEOUT_POLLS &&
+                     rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING;
+                     poll++) {
+                    usb_poll_interrupts();
+                    tick_delay(RTL8188EU_AUTH_POLL_INTERVAL_US);
+                }
+                if (rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING) {
+                    rtl8188eu_record_connect_step(
+                        connect_steps, &connect_step_count,
+                        RTL8188EU_CONNECT_STEP_PASSIVE_TIMEOUT);
+                    usb_printk("rtl8188eu: passive capture missed gen=%u; "
+                               "falling back to transaction-1 TX\n",
+                               rtl8188eu_auth_generation);
+                    failed_auth_rx_path = 0;
+                }
+            }
+            if (!failed_auth_rx_path &&
+                rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING) {
+                tx_length = rtl8188eu_build_auth_request(
+                    tx, sizeof(tx), rtl8188eu_connect_bssid);
+                if (!tx_length)
+                    goto connect_failed;
+                rtl8188eu_log_auth_tx_queue("before");
+                // rtl8188eu_log_set_color(RTL8188EU_LOG_COLOR_TX);
+                // rtl8188eu_log_tx_descriptor(tx);
+                // rtl8188eu_dump_bytes("AUTH TX descriptor and frame",
+                //                      tx, (unsigned int)tx_length);
+                // rtl8188eu_log_reset_color();
+                rtl8188eu_log_tx_state(rtl8188eu.usb, "before-auth-usb");
+                {
+                    int auth_tx_ret = rtl8188eu_bulk_out(
+                        &rtl8188eu, rtl8188eu.bulk_out, tx, tx_length);
+                    /* A timed-out xHCI TD is synchronously stopped and its
+                     * ring is rebased by usb_wait_transfer().  Give that
+                     * recovery one chance to send the authentication frame
+                     * again before declaring the AP unreachable. */
+                    if (auth_tx_ret < 0) {
+                        usb_printk("rtl8188eu: auth TX retry after USB "
+                                   "recovery ret=%d\n", auth_tx_ret);
+                        usb_poll_interrupts();
+                        tick_delay(1000);
+                        auth_tx_ret = rtl8188eu_bulk_out(
+                            &rtl8188eu, rtl8188eu.bulk_out, tx, tx_length);
+                    }
+                    if (auth_tx_ret < 0) {
+                        rtl8188eu_auth_state = RTL8188EU_AUTH_TX_FAILED;
+                        rtl8188eu.last_error = auth_tx_ret;
+                        usb_printk("rtl8188eu: auth transaction-1 TX failed "
+                                   "ret=%d; association was not entered\n",
+                                   auth_tx_ret);
+                        goto connect_failed;
+                    }
+                    usb_printk("rtl8188eu: auth TX complete; auth RX state=%d "
+                               "status=%d\n", rtl8188eu_auth_state,
+                               rtl8188eu_auth_status);
+                    rtl8188eu_record_connect_step(
+                        connect_steps, &connect_step_count,
+                        RTL8188EU_CONNECT_STEP_AUTH_TX_DONE);
+                }
+                rtl8188eu_log_tx_state(rtl8188eu.usb, "after-auth-usb");
+                rtl8188eu_log_auth_tx_queue("after");
+            }
 
             /* æµ¼æ¨ºå¯²æžî†¿î‡—éˆå“„åŸ—é”›å²€ç¼‰é­î…¢æ£¿é—…æ—€å½é—å›§æ·æ´æ–¿è‹Ÿé—„å¶„ç¶† CPU å¯®â‚¬é–¿â‚¬ */
             usb_printk("rtl8188eu: auth wait timeout=%u ms retry=%u ms\n",
@@ -4397,16 +5128,20 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                         RTL8188EU_AUTH_POLL_INTERVAL_US) / 1000u);
             for (poll = 0;
                  poll < RTL8188EU_AUTH_TIMEOUT_POLLS &&
-                 rtl8188eu_auth_status < 0; poll++) {
+                 rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING; poll++) {
                 usb_poll_interrupts();
-                if (poll == RTL8188EU_AUTH_RETRY_POLLS &&
-                    rtl8188eu_auth_status < 0) {
+                if (!failed_auth_rx_path &&
+                    poll == RTL8188EU_AUTH_RETRY_POLLS &&
+                    rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING) {
                     if (!rtl8188eu_connection_binding_valid()) {
                         usb_printk("rtl8188eu: connect binding changed during auth\n");
                         goto connect_failed;
                     }
                     usb_printk("rtl8188eu: auth retry #%u\n",
                                1u);
+                    rtl8188eu_record_connect_step(
+                        connect_steps, &connect_step_count,
+                        RTL8188EU_CONNECT_STEP_AUTH_RETRY);
                     rtl8188eu_log_auth_rx_stats("before-retry");
                     if (rtl8188eu_bulk_out(&rtl8188eu,
                                            rtl8188eu.bulk_out,
@@ -4423,7 +5158,9 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                          * first failed retry. */
                         goto connect_failed;
                     } else {
-                        tick_delay(1000);
+                        /* RX was armed before TX.  Poll immediately after
+                         * the retry completes so a fast AP response is not
+                         * delayed by an artificial millisecond. */
                         usb_poll_interrupts();
                         usb_printk("rtl8188eu: auth retry #%u after status=%d\n",
                                    1u, rtl8188eu_auth_status);
@@ -4434,10 +5171,61 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 tick_delay(RTL8188EU_AUTH_POLL_INTERVAL_US);
             }
 
+            if (rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING) {
+                rtl8188eu_auth_state = RTL8188EU_AUTH_TIMEOUT;
+                rtl8188eu_record_connect_step(
+                    connect_steps, &connect_step_count,
+                    RTL8188EU_CONNECT_STEP_AUTH_PHASE1_TIMEOUT);
+                usb_printk("rtl8188eu: auth phase-1 timeout gen=%u\n",
+                           rtl8188eu_auth_generation);
+            }
+
+            /* Keep this connect call alive for a second, passive phase.  The
+             * AP may still be retransmitting the transaction-2 response from
+             * the first exchange.  Do not send Deauth or another transaction
+             * 1 here; the common failure cleanup runs only after phase 2. */
+            if (rtl8188eu_auth_state == RTL8188EU_AUTH_TIMEOUT &&
+                !failed_auth_rx_path) {
+                unsigned int passive_poll;
+
+                rtl8188eu_record_connect_step(
+                    connect_steps, &connect_step_count,
+                    RTL8188EU_CONNECT_STEP_PASSIVE_AUTH_RX);
+                rtl8188eu_auth_status = -1;
+                rtl8188eu_auth_rx_seq_valid = 0;
+                rtl8188eu_auth_rx_seq_num = 0;
+                rtl8188eu_auth_rx_frag_num = 0;
+                rtl8188eu_auth_state = RTL8188EU_AUTH_WAITING;
+                rtl8188eu_record_connect_step(
+                    connect_steps, &connect_step_count,
+                    RTL8188EU_CONNECT_STEP_PASSIVE_PHASE2);
+                usb_printk("rtl8188eu: auth phase-2 passive transaction-2 "
+                           "capture gen=%u\n", rtl8188eu_auth_generation);
+                for (passive_poll = 0;
+                     passive_poll < RTL8188EU_AUTH_TIMEOUT_POLLS &&
+                     rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING;
+                     passive_poll++) {
+                    usb_poll_interrupts();
+                    tick_delay(RTL8188EU_AUTH_POLL_INTERVAL_US);
+                }
+                if (rtl8188eu_auth_state == RTL8188EU_AUTH_WAITING) {
+                    rtl8188eu_auth_state = RTL8188EU_AUTH_TIMEOUT;
+                    rtl8188eu_record_connect_step(
+                        connect_steps, &connect_step_count,
+                        RTL8188EU_CONNECT_STEP_PASSIVE_TIMEOUT);
+                    usb_printk("rtl8188eu: auth phase-2 transaction-2 "
+                               "capture timeout gen=%u\n",
+                               rtl8188eu_auth_generation);
+                }
+            }
+
             /* Three-state result: <0 means no accepted response, 0 means
              * Open System authentication succeeded, >0 is an AP rejection. */
-            if (rtl8188eu_auth_status < 0 || rtl8188eu_auth_status > 0)
+            if (rtl8188eu_auth_state != RTL8188EU_AUTH_SUCCESS ||
+                rtl8188eu_auth_status != 0)
                 goto connect_failed;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_AUTH_ACCEPTED);
 
             /* Association Phase */
             rtl8188eu_assoc_status = -1;
@@ -4450,6 +5238,9 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                      sizeof(rtl8188eu_eapol_replay_counter));
             A_memset(rtl8188eu_eapol_anonce, 0,
                      sizeof(rtl8188eu_eapol_anonce));
+            A_memset(rtl8188eu_eapol_snonce, 0,
+                     sizeof(rtl8188eu_eapol_snonce));
+            rtl8188eu_ptk_ready = 0;
             rtl8188eu.wifi_state = RTL8188EU_WIFI_ASSOCIATING;
             usb_printk("rtl8188eu: auth success status=0; "
                        "state AUTHENTICATING -> ASSOCIATING\n");
@@ -4462,10 +5253,28 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 tx, sizeof(tx), rtl8188eu_connect_bssid,
                 rtl8188eu.connected_ssid,
                 rtl8188eu.connected_ssid_length);
-            if (!tx_length || rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out, tx, tx_length) < 0) {
+            if (!tx_length)
+                goto connect_failed;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_ASSOC_BUILT);
+            if (!rtl8188eu_rx_armed && rtl8188eu_arm_rx() < 0) {
+                usb_printk("rtl8188eu: connect RX arm failed before assoc TX\n");
                 goto connect_failed;
             }
-            usb_printk("rtl8188eu: association request sent after auth\n");
+            usb_printk("rtl8188eu: assoc RX armed before request TX "
+                       "EP-IN=%u rx_armed=%u\n",
+                       rtl8188eu.bulk_in->addr, rtl8188eu_rx_armed);
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_ASSOC_RX_ARMED);
+            if (rtl8188eu_bulk_out(&rtl8188eu, rtl8188eu.bulk_out,
+                                   tx, tx_length) < 0) {
+                usb_printk("rtl8188eu: association request TX failed\n");
+                goto connect_failed;
+            }
+            usb_printk("rtl8188eu: association request TX complete; "
+                       "assoc RX status=%d\n", rtl8188eu_assoc_status);
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_ASSOC_TX_DONE);
 
             for (poll = 0; poll < 1000 && rtl8188eu_assoc_status < 0; poll++) {
                 usb_poll_interrupts();
@@ -4476,9 +5285,13 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 usb_printk("rtl8188eu: assoc failed status=%d\n", rtl8188eu_assoc_status);
                 goto connect_failed;
             }
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_ASSOC_ACCEPTED);
 
             rtl8188eu.wifi_state = RTL8188EU_WIFI_WPA2_HANDSHAKE;
             rtl8188eu.associated = 1;
+            rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                          RTL8188EU_CONNECT_STEP_HANDSHAKE);
             usb_printk("rtl8188eu: associated AID=%u; WPA2 EAPOL Handshake required\n", rtl8188eu_assoc_aid);
 
             /* FIXME: é—‡â‚¬ç›ãƒ¥åŽ?WPA2 4-Way Handshake é–«æ˜ç·«æµ ãƒ¥ç–„éœæ¿å§žç€µå—šç¹›éŽº?*/
@@ -4492,6 +5305,9 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 tick_delay(2000);
             }
             if (rtl8188eu_eapol_msg1_seen)
+                rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                              RTL8188EU_CONNECT_STEP_EAPOL_MSG1);
+            if (rtl8188eu_eapol_msg1_seen)
                 usb_printk("rtl8188eu: WPA2 EAPOL message 1 captured; "
                            "PTK/GTK derivation and message 2 TX pending\n");
             else
@@ -4501,6 +5317,9 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 usb_printk("rtl8188eu: connect success SSID=%s\n",
                            rtl8188eu.connected_ssid);
                 rtl8188eu.last_error = 0;
+                rtl8188eu_record_connect_step(connect_steps, &connect_step_count,
+                                              RTL8188EU_CONNECT_STEP_CONNECTED);
+                rtl8188eu_log_connect_steps(connect_steps, connect_step_count, 0);
                 return 0;
             }
             usb_printk("rtl8188eu: WPA2 handshake timeout/state=%u messages=%u\n",
@@ -4518,6 +5337,8 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
                 usb_printk("rtl8188eu: WPA2 exit RX stop failed\n");
             rtl8188eu.wifi_state = RTL8188EU_WIFI_FAILED;
             rtl8188eu.last_error = -ETIMEDOUT;
+            rtl8188eu_log_connect_steps(connect_steps, connect_step_count,
+                                         -ETIMEDOUT);
             return -ETIMEDOUT;
         }
     }
@@ -4525,6 +5346,7 @@ int rtl8188eu_wifi_connect(const char *ssid, const char *password)
     usb_printk("rtl8188eu: connect rejected; SSID not present in latest "
                "successful scan\n");
     rtl8188eu.last_error = -ENOENT;
+    rtl8188eu_log_connect_steps(connect_steps, connect_step_count, -ENOENT);
     return -ENOENT;
 
 connect_failed:
@@ -4532,17 +5354,51 @@ connect_failed:
      * errors can jump here before the polling loop and must not bypass the
      * TX/RX summary. */
     if (rtl8188eu_auth_tx_started) {
-        usb_printk("rtl8188eu: auth final status=%d\n",
-                   rtl8188eu_auth_status);
-        rtl8188eu_log_auth_tx_stats("===TX final");
+        usb_printk("rtl8188eu: auth final status=%d state=%d\n",
+                   rtl8188eu_auth_status, rtl8188eu_auth_state);
+        //rtl8188eu_log_auth_tx_stats("===TX final");
         //rtl8188eu_log_auth_rxtx_stats("final");
         rtl8188eu_log_auth_tx_queue("final");
-        rtl8188eu_log_auth_rx_stats("===RX final");
+        //rtl8188eu_log_auth_rx_stats("===RX final");
+        rtl8188eu_log_ack_config(rtl8188eu.usb, "auth-final");
         rtl8188eu_log_tx_state(rtl8188eu.usb, "auth-failed-final");
+        usb_printk("rtl8188eu: TX-MGMT-PROBE-BASELINE samples=%u\n",
+                   rtl8188eu_probe_tx_samples);
+        usb_printk("rtl8188eu: TX-MGMT-PROBE-BASELINE probe_txdma=%08x\n",
+                   rtl8188eu_probe_txdma_status);
+        usb_printk("rtl8188eu: TX-MGMT-AUTH-SUMMARY len=%u "
+                   "auth_txdma=%08x\n", rtl8188eu_auth_last_usb_length,
+                   rtl8188eu_auth_txdma_status);
+        usb_printk("rtl8188eu: TX-MGMT-AUTH-DESC dw0=%08x dw1=%08x\n",
+                   rtl8188eu_auth_last_dw0, rtl8188eu_auth_last_dw1);
+        usb_printk("rtl8188eu: TX-MGMT-AUTH-DESC dw3=%08x dw4=%08x\n",
+                   rtl8188eu_auth_last_dw3, rtl8188eu_auth_last_dw4);
+        usb_printk("rtl8188eu: TX-MGMT-AUTH-DESC dw5=%08x\n",
+                   rtl8188eu_auth_last_dw5);
+        usb_printk("rtl8188eu: RX auth=%u rx-error=%u bad-desc=%u\n",
+                   rtl8188eu_auth_rx_auth, rtl8188eu_auth_rx_bad_auth,
+                   rtl8188eu_auth_rx_bad_desc);
         rtl8188eu_log_set_color(RTL8188EU_LOG_COLOR_FAILURE);
         usb_printk("rtl8188eu: auth failed status=%d\n",
                    rtl8188eu_auth_status);
         rtl8188eu_log_reset_color();
+    }
+    /* A failed attempt may already have caused the AP to create STA state,
+     * even when we never received the Authentication Response.  Notify the
+     * selected AP before tearing down the local MAC/RX state. */
+    if (rtl8188eu_connection_binding_valid() &&
+        !(rtl8188eu_auth_state == RTL8188EU_AUTH_TIMEOUT &&
+          !rtl8188eu.associated)) {
+        usb_printk("rtl8188eu: connect cleanup send deauth status=%d "
+                   "associated=%u\n", rtl8188eu_auth_status,
+                   rtl8188eu.associated);
+        rtl8188eu_send_deauth_for_reset();
+    } else if (rtl8188eu_connection_binding_valid() &&
+               rtl8188eu_auth_state == RTL8188EU_AUTH_TIMEOUT &&
+               !rtl8188eu.associated && !auth_passive_entry) {
+        rtl8188eu_auth_replay_pending = 1;
+        usb_printk("rtl8188eu: auth timeout: preserve AP transaction-2 "
+                   "for passive reconnect\n");
     }
     /* Do not issue more WiFi control transfers on the shared controller
      * while handing ownership back to MSC. */
@@ -4553,6 +5409,16 @@ connect_failed:
         if (rtl8188eu_stop_rx() < 0)
             usb_printk("rtl8188eu: connect cleanup RX stop failed\n");
     }
+    rtl8188eu_quiesce_radio();
+    rtl8188eu_clear_connection_context();
+    rtl8188eu_log_connect_steps(connect_steps,
+                                connect_step_count,
+                                rtl8188eu.last_error ?
+                                    rtl8188eu.last_error : -EIO);
+    rtl8188eu_auth_status = -1;
+    rtl8188eu_auth_state = RTL8188EU_AUTH_CANCELLED;
+    rtl8188eu_assoc_status = -1;
+    rtl8188eu_auth_tx_started = 0;
     rtl8188eu.wifi_state = RTL8188EU_WIFI_FAILED;
     rtl8188eu.last_error = -EIO;
     return rtl8188eu.last_error;
@@ -4660,6 +5526,9 @@ static int rtl8188eu_write16(struct usb_dev_t *usb, uint16_t reg,
 
     data[0] = (uint8_t)value;
     data[1] = (uint8_t)(value >> 8);
+    if (reg == RTL8188EU_REG_TXDMA_OFFSET_CHK)
+        usb_printk("rtl8188eu: reg16 write reg=%04x value=%04x bytes=%02x %02x\n",
+                   reg, value, data[0], data[1]);
     return rtl8188eu_write(usb, reg, data, sizeof(data));
 }
 
@@ -5316,6 +6185,17 @@ int rtl8188eu_usb_probe(struct usb_interface_t *iface)
     rtl8188eu.bulk_in = iface->endpoint_in;
     rtl8188eu.bulk_out = iface->endpoint_out;
     rtl8188eu.bulk_out2 = iface->endpoint_out2;
+    if (rtl8188eu.bulk_out2 &&
+        (rtl8188eu.bulk_out2->type != USB_ENDPOINT_BULK ||
+         rtl8188eu.bulk_out2->direction != USB_ENDPOINT_OUT)) {
+        usb_printk("rtl8188eu: secondary OUT is not a bulk OUT endpoint\n");
+        rtl8188eu.usb = NULL;
+        return -ENODEV;
+    }
+    usb_printk("rtl8188eu: TX pipes MGMT=EP%u BE/EAPOL=EP%u\n",
+               rtl8188eu.bulk_out->addr,
+               rtl8188eu.bulk_out2 ? rtl8188eu.bulk_out2->addr :
+                                       rtl8188eu.bulk_out->addr);
     rtl8188eu.bound_bulk_in_addr = iface->endpoint_in->addr;
     rtl8188eu.bound_bulk_out_addr = iface->endpoint_out->addr;
     rtl8188eu.firmware_loaded = 0;

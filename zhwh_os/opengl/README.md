@@ -1,33 +1,19 @@
-# opengl
+# OpenGL
 
-This directory contains the first, small OpenGL-compatible API for zhwh_os.
-The implementation strategy is software-first: implement the subset needed by
-the Minecraft-style voxel engine, rasterize into graph's framebuffer, and add a
-hardware backend later.
+zhwh_os embeds the TinyGL software rasterizer core under `src/tinygl` and
+keeps its application-facing API and framebuffer integration in
+`src/gl_context.c`. TinyGL is not linked to an X11, GLX, or host window backend.
+The adapter obtains a back buffer from TinyGL and presents it through the
+user graph ABI.
 
-Current API skeleton:
+The copied TinyGL license and copyright notices are retained in
+`src/tinygl/LICENCE`. The downloaded vendor package is not needed by either
+build system.
 
-- `glClearColor`
-- `glClear`
-- `glEnable`
-- `glViewport`
-- `glDrawArrays`
-- `glVertexData2D`
-- `glPresent`
+Make builds the core as `libtinygl.a`; CMake builds it as `tinygl_core`. Both
+keep TinyGL's standard entry points prefixed with `tgl_` internally so the
+zhwh_os wrappers can initialize the rendering context and expose the project's
+public OpenGL API.
 
-The current software rasterizer supports filled 2D triangles with integer
-barycentric color interpolation. This is the screen-space foundation for the
-later 3D projection, depth, and texture pipeline.
-
-Planned order:
-
-1. Context and OpenGL state machine.
-2. Vertex and index buffers.
-3. Textures and texture sampling.
-4. Shader-compatible fixed pipeline or a small GLSL subset.
-5. Depth testing and triangle rasterization.
-6. Optional TinyGL or GPU backend integration.
-
-The application dependency remains `Minecraft -> OpenGL`. Access to the
-kernel-side `graph` layer will be added through a syscall/ABI; the user-space
-targets must not link kernel graph objects directly.
+Applications depend on OpenGL; OpenGL presents through the user graph syscall
+ABI and must not link kernel graph objects directly.

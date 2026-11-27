@@ -30,7 +30,7 @@ cp kernel.bin iso/boot/
 
 cat > iso/boot/grub/grub.cfg << 'EOF'
 set timeout=5
-set default=1
+set default=0
 
 insmod vbe
 insmod multiboot2

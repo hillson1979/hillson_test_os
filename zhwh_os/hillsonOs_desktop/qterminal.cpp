@@ -1,6 +1,6 @@
 /**
  * @file qterminal.cpp
- * @brief Virtual terminal �?command-line interface in a desktop window
+ * @brief Virtual terminal â€?command-line interface in a desktop window
  *
  * Supports: help, lspci, net, usb, mem, clear, echo, fb
  */
@@ -37,7 +37,7 @@ void exit(int code);
 
 #define TERM_BUF_MAX 131072
 
-// PS/2 Set1 scancode �?ASCII (US QWERTY, no shift handling here �?shift passed in)
+// PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
 static char sc2a(int sc, bool sh) {
     static const char t1[] = {
         0,0,'1','2','3','4','5','6','7','8','9','0','-','=','\b',
@@ -97,6 +97,8 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_cmdLen = 0; m_cmdBuf[0] = 0;
     m_scrollOffset = 0;
     m_histCount = 0; m_histIdx = -1;
+    m_usbLogPaging = false;
+    m_usbLogOffset = 0;
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
@@ -107,7 +109,7 @@ QTerminal::~QTerminal() { delete[] m_buf; }
 void QTerminal::appendOutput(const char *s) {
     while (*s) {
         if (m_bufLen >= m_bufMax - 2) {
-            /* 缓冲满了: 删除�?1024 字节到下一换行 */
+            /* ç¼“å†²æ»¡äº†: åˆ é™¤å‰?1024 å­—èŠ‚åˆ°ä¸‹ä¸€æ¢è¡Œ */
             int cut = 4096;
             while (cut < m_bufLen && m_buf[cut] != '\n') cut++;
             if (cut >= m_bufLen) cut = m_bufLen / 2;
@@ -126,6 +128,38 @@ void QTerminal::appendOutput(const char *s) {
 
 void QTerminal::appendPrompt() {
     appendOutput("\n> ");
+}
+
+static int setConnectLogCapture(int enabled) {
+    int ret;
+    __asm__ volatile("int $0x80"
+                     : "=a"(ret)
+                     : "a"(54), "b"(enabled)
+                     : "memory", "cc");
+    return ret;
+}
+
+void QTerminal::showUsbLogPage() {
+    static char ubuf[1024];
+    int len;
+    __asm__ volatile("int $0x80":"=a"(len):
+                     "a"(90),"b"(ubuf),"c"((int)sizeof(ubuf)),
+                     "d"(m_usbLogOffset):"memory");
+    if (len <= 0) {
+        m_usbLogPaging = false;
+        appendOutput("\nNo more USB log data.\n> ");
+        return;
+    }
+    m_usbLogOffset += len;
+    ubuf[len] = 0;
+    appendOutput(ubuf);
+    if (len == (int)sizeof(ubuf) - 1 ||
+        m_usbLogOffset % ((int)sizeof(ubuf) - 1) == 0) {
+        appendOutput("\n[Enter: next page | Esc: stop]\n");
+    } else {
+        m_usbLogPaging = false;
+        appendOutput("\n[USB log end]\n> ");
+    }
 }
 
 void QTerminal::scrollUp() { if (m_scrollOffset > 0) m_scrollOffset--; }
@@ -184,13 +218,23 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  net.regs      - dump NIC registers\n");
         appendOutput("  USB logs auto-send via UDP broadcast :9999 (netdebug)\n");
         appendOutput("  ping <ip>     - ping IP address\n");
+        appendOutput("  udp_send <ip> <port> <message> - send UDP via wlan1 (max 1472 bytes)\n");
+        appendOutput("  net.use <device|auto> - select device for ping and net.send\n");
         appendOutput("  wifi scan | wifi status | wifi disconnect\n");
         appendOutput("  wifi connect <ssid> <password> (quote SSID with spaces)\n");
+        appendOutput("  wifi connectlog <ssid> <password> - connect and page full USB log\n");
+        appendOutput("  connectlog    - page through the last connect USB log\n");
         appendOutput("  exec <path>   - run ELF program\n");
         return;
     }
     if (cmd[0]=='c' && cmd[1]=='l' && cmd[2]=='e' && cmd[3]=='a' && cmd[4]=='r') {
         m_bufLen = 0; m_buf[0] = 0;
+        return;
+    }
+    if (cmd[0]=='c' && cmd[1]=='o' && cmd[2]=='n' && cmd[3]=='n' && cmd[4]=='e' && cmd[5]=='c' && cmd[6]=='t' && cmd[7]=='l' && cmd[8]=='o' && cmd[9]=='g' && cmd[10]==0) {
+        m_usbLogOffset = 0;
+        m_usbLogPaging = true;
+        showUsbLogPage();
         return;
     }
     if (cmd[0]=='e' && cmd[1]=='c' && cmd[2]=='h' && cmd[3]=='o') {
@@ -226,7 +270,7 @@ void QTerminal::runBuiltin(const char *cmd) {
                 : "a"(82), "b"(kbuf), "c"(4096), "d"(kw)
                 : "memory");
 
-            /* 2. 用和net.send完全一样的方式发�?*/
+            /* 2. ç”¨å’Œnet.sendå®Œå…¨ä¸€æ ·çš„æ–¹å¼å‘é€?*/
             if (len > 0) {
                 extern int net_send_udp(const char *ip, int port, const char *data, int len);
                 int sent = 0;
@@ -250,7 +294,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         }
         return;
     }
-if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cmd[4]==' ')) {
+    if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cmd[4]==' ')) {
         const char *a = cmd + 4; while (*a == ' ') a++;
         if (a[0]=='s' && a[1]=='c' && a[2]=='a' && a[3]=='n' && a[4]==0) {
             appendOutput("Scanning Wi-Fi channel 1 (sample mode)...\n");
@@ -267,12 +311,24 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         if (a[0]=='d' && a[1]=='i' && a[2]=='s' && a[3]=='c' && a[4]=='o' && a[5]=='n' && a[6]=='n' && a[7]=='e' && a[8]=='c' && a[9]=='t' && a[10]==0) {
             appendOutput(wifi_disconnect()==0 ? "Wi-Fi disconnected.\n" : "Wi-Fi adapter is absent.\n"); return;
         }
-        if (a[0]=='c' && a[1]=='o' && a[2]=='n' && a[3]=='n' && a[4]=='e' && a[5]=='c' && a[6]=='t' && a[7]==' ') {
-            char ssid[33], password[64]; int si=0, pi=0; a+=8; while(*a==' ')a++;
+        int captureConnectLog = 0;
+        if (a[0]=='c' && a[1]=='o' && a[2]=='n' && a[3]=='n' && a[4]=='e' && a[5]=='c' && a[6]=='t' && a[7]=='l' && a[8]=='o' && a[9]=='g' && a[10]==' ') {
+            captureConnectLog = 1;
+            a += 10;
+        } else if (a[0]=='c' && a[1]=='o' && a[2]=='n' && a[3]=='n' && a[4]=='e' && a[5]=='c' && a[6]=='t' && a[7]==' ') {
+            a += 8;
+        } else {
+            appendOutput("Usage: wifi scan | wifi connect <ssid> <password> | wifi connectlog <ssid> <password> | wifi status | wifi disconnect\n");
+            return;
+        }
+        {
+            char ssid[33], password[64]; int si=0, pi=0; while(*a==' ')a++;
             if (*a=='"') { a++; while(*a && *a!='"' && si<32)ssid[si++]=*a++; if(*a=='"')a++; }
             else while(*a && *a!=' ' && si<32)ssid[si++]=*a++;
             ssid[si]=0; while(*a==' ')a++; while(*a && pi<63)password[pi++]=*a++; password[pi]=0;
             if (!si || !pi) { appendOutput("Usage: wifi connect <ssid> <password>\n"); return; }
+            if (captureConnectLog)
+                setConnectLogCapture(1);
             appendOutput("Connecting to "); appendOutput(ssid); appendOutput("...\n");
             int ret=wifi_connect(ssid,password); for(pi=0;pi<(int)sizeof(password);pi++)password[pi]=0;
             if(ret==0)appendOutput("Wi-Fi connected.\n");
@@ -280,9 +336,13 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
             else if(ret==-2)appendOutput("SSID not found.\n");
             else if(ret==-22)appendOutput("Invalid SSID or WPA2 password (8-63 characters).\n");
             else { appendOutput("Connection failed ret="); char errbuf[16]; decstr(ret, errbuf); appendOutput(errbuf); appendOutput(". Check Wi-Fi kernel log.\n"); }
+            if (captureConnectLog) {
+                m_usbLogOffset = 0;
+                m_usbLogPaging = true;
+                showUsbLogPage();
+            }
             return;
         }
-        appendOutput("Usage: wifi scan | wifi connect <ssid> <password> | wifi status | wifi disconnect\n"); return;
     }
     if (cmd[0]=='u' && cmd[1]=='s' && cmd[2]=='b' && cmd[3]==' ') {
         const char *a = cmd + 4; while (*a == ' ') a++;
@@ -318,11 +378,10 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
                 appendOutput(ret == 0 ? "Saved to /usb/USB_AI.LOG\n" :
                                         "Save failed: USB disk/file is not ready.\n");
             } else {
-                static char ubuf[8192]; int len;
-                __asm__ volatile("int $0x80":"=a"(len):
-                                 "a"(82),"b"(ubuf),"c"((int)sizeof(ubuf)),"d"(0):"memory");
-                if (len > 0) { ubuf[len] = 0; appendOutput(ubuf); }
-                else appendOutput("No USB log available.\n");
+                m_usbLogOffset = 0;
+                m_usbLogPaging = true;
+                appendOutput("USB log: Enter = next page, Esc = stop\n");
+                showUsbLogPage();
             }
             return;
         }
@@ -374,6 +433,57 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         }
         return;
     }
+    if (cmd[0]=='u' && cmd[1]=='d' && cmd[2]=='p' && cmd[3]=='_' &&
+        cmd[4]=='s' && cmd[5]=='e' && cmd[6]=='n' && cmd[7]=='d' &&
+        (cmd[8]==0 || cmd[8]==' ')) {
+        const char *a = cmd + 8;
+        char ip[16]; int count=0, port=0, digits=0;
+        while (*a==' ') a++;
+        /* Validate exactly four decimal IPv4 octets before the syscall. */
+        for (int part=0; part<4; part++) {
+            int value=0, n=0;
+            while (*a>='0' && *a<='9' && n<3) {
+                value=value*10+(*a-'0'); ip[count++]=*a++; n++;
+            }
+            if (!n || value>255 || (part<3 ? *a!='.' : *a!=' ')) {
+                appendOutput("Usage: udp_send <IPv4> <port 1..65535> <message>\n");
+                return;
+            }
+            if (part<3) ip[count++]=*a++;
+        }
+        ip[count]=0;
+        while (*a==' ') a++;
+        while (*a>='0' && *a<='9' && digits<5) {
+            port=port*10+(*a++-'0'); digits++;
+        }
+        if (!digits || port<1 || port>65535 || *a!=' ') {
+            appendOutput("Usage: udp_send <IPv4> <port 1..65535> <message>\n");
+            return;
+        }
+        while (*a==' ') a++;
+        int len=0; while (a[len] && len<=1472) len++;
+        if (!len || len>1472) {
+            appendOutput("UDP message must contain 1..1472 bytes.\n");
+            return;
+        }
+        /* Keep wlan1 selected for subsequent ping/net.send diagnostics. */
+        int r=net_set_device("wlan1");
+        if (r>=0) r=net_send_udp(ip,port,a,len);
+        char value[16], reverse[12]; int n=0, p=0;
+        unsigned int v=(unsigned int)(r<0 ? -r : len);
+        do { reverse[n++]='0'+v%10; v/=10; } while(v);
+        if (r<0) value[p++]='-';
+        while(n) value[p++]=reverse[--n]; value[p]=0;
+        if (r<0) {
+            appendOutput("UDP send failed via wlan1, error=");
+            appendOutput(value); appendOutput(". Check Wi-Fi connection and ARP.\n");
+        } else {
+            appendOutput("UDP submitted via wlan1 to "); appendOutput(ip);
+            appendOutput(", payload bytes="); appendOutput(value);
+            appendOutput(". Confirm delivery on the server.\n");
+        }
+        return;
+    }
     if (cmd[0]=='p' && cmd[1]=='i' && cmd[2]=='n' && cmd[3]=='g') {
         const char *a = cmd + 4;
         while (*a == ' ') a++;
@@ -382,6 +492,18 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         return;
     }
     if (cmd[0]=='n' && cmd[1]=='e' && cmd[2]=='t' && cmd[3]=='.') {
+        if (cmd[4]=='u' && cmd[5]=='s' && cmd[6]=='e' &&
+            (cmd[7]==0 || cmd[7]==' ')) {
+            const char *a=cmd+7; while(*a==' ') a++;
+            char name[16]; int n=0;
+            while(a[n] && a[n]!=' ' && n<15) { name[n]=a[n]; n++; }
+            name[n]=0;
+            const char *tail=a+n; while(*tail==' ') tail++;
+            if (!n || *tail) { appendOutput("Usage: net.use <device|auto>\n"); return; }
+            if (net_set_device(name)<0) appendOutput("Device selection failed.\n");
+            else { appendOutput("Selected network device: "); appendOutput(name); appendOutput("\n"); }
+            return;
+        }
         if (cmd[4]=='i' && cmd[5]=='n' && cmd[6]=='i' && cmd[7]=='t') {
             const char *a = cmd + 8;
             while (*a == ' ') a++;
@@ -481,7 +603,7 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         int pid = spawn("/jvm.elf", cn);
         if (pid > 0) {
             yield();
-            /* �?console.log, 匹配 [Interp] ldc 提取字符�?*/
+            /* è¯?console.log, åŒ¹é… [Interp] ldc æå–å­—ç¬¦ä¸?*/
             int fd = open("/console.log", 0);
             if (fd != 0) {
                 char buf[4096]; int total = 0, n;
@@ -490,7 +612,7 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
                 buf[total] = 0;
                 char *p = buf;
                 while (*p) {
-                    /* 手动匹配 "[Interp] ldc \"" */
+                    /* æ‰‹åŠ¨åŒ¹é… "[Interp] ldc \"" */
                     char *ldc = 0;
                     for (char *s = p; *s; s++) {
                         if (s[0]=='[' && s[1]=='I' && s[2]=='n' && s[3]=='t' && s[4]=='e' &&
@@ -607,12 +729,12 @@ if (cmd[0]=='w' && cmd[1]=='i' && cmd[2]=='f' && cmd[3]=='i' && (cmd[4]==0 || cm
         const char *log_path = "/kern.log";
         int fd = open(log_path, 0);
         if (fd == 0) { appendOutput("Cannot open\n"); return; }
-        /* 只读最�?1024 字节 */
+        /* åªè¯»æœ€å?1024 å­—èŠ‚ */
         char lbuf[1024]; int total = 0, n;
         while ((n = read(fd, lbuf + total, 1000 - total)) > 0) total += n;
         close(fd);
         if (total > 1024/2) {
-            /* 从中间截�? 跳过前半 */
+            /* ä»Žä¸­é—´æˆªæ–? è·³è¿‡å‰åŠ */
             int start = total - 800; if (start < 0) start = 0;
             char *p = lbuf + start;
             *(lbuf + total) = 0;
@@ -648,6 +770,19 @@ bool QTerminal::keyPress(int sc, bool sh) {
     int raw = sc & 0x7F;
     if (sc & 0xE000) raw = sc & 0xFF;
 
+    if (m_usbLogPaging) {
+        if (raw == 0x01) {
+            m_usbLogPaging = false;
+            appendOutput("\nUSB log paging stopped.\n> ");
+            return true;
+        }
+        if (raw == 0x1C || raw == 0x5A) {
+            showUsbLogPage();
+            return true;
+        }
+        return true;
+    }
+
     // Enter
     if (raw == 0x1C || raw == 0x5A) {
         m_cmdBuf[m_cmdLen] = 0;
@@ -673,7 +808,7 @@ bool QTerminal::keyPress(int sc, bool sh) {
     if (ch >= 32 && ch <= 126) {
         if (m_cmdLen < 250) {
             m_cmdBuf[m_cmdLen++] = ch;
-            // appendOutput expects a null-terminated string �?wrap ch in a proper buffer
+            // appendOutput expects a null-terminated string â€?wrap ch in a proper buffer
             char tmp[2] = {ch, 0};
             appendOutput(tmp);
         }
@@ -718,6 +853,15 @@ extern "C" void term_keyPress(void *w, int sc, bool sh) { ((QTerminal*)w)->keyPr
 extern "C" void term_qtKeyPress(void *w, int qtKey, int uni, bool sh) { ((QTerminal*)w)->keyPressQt(qtKey, uni, sh); }
 
 bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
+    if (m_usbLogPaging) {
+        if (qtKey == Qt::Key_Escape) {
+            m_usbLogPaging = false;
+            appendOutput("\nUSB log paging stopped.\n> ");
+        } else if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter) {
+            showUsbLogPage();
+        }
+        return true;
+    }
     // Enter
     if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter) {
         m_cmdBuf[m_cmdLen] = 0;
@@ -733,7 +877,7 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         } else { appendOutput("\n"); appendPrompt(); }
         return true;
     }
-    // Up arrow �?history
+    // Up arrow â€?history
     if (qtKey == Qt::Key_Up) {
         if (m_histCount == 0) return true;
         if (m_histIdx < 0) m_histIdx = m_histCount - 1;
@@ -746,7 +890,7 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         while (*h && m_cmdLen < 250) { m_cmdBuf[m_cmdLen++] = *h; char t[2]={*h,0}; appendOutput(t); h++; }
         return true;
     }
-    // Down arrow �?newer history
+    // Down arrow â€?newer history
     if (qtKey == Qt::Key_Down) {
         if (m_histCount == 0 || m_histIdx < 0) return true;
         m_histIdx++;

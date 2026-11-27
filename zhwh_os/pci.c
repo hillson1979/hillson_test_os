@@ -9,6 +9,8 @@
 #include "pci.h"
 
 #include "pci/pci_ids.h"
+#include "intel_gpu.h"
+#include "amd_gpu.h"
 
 #define CONFIG_ADDRESS 0xCF8
 #define CONFIG_DATA    0xCFC
@@ -318,6 +320,8 @@ int pci_init() {
     }
   }
 
+  intel_gpu_probe(devices, num_devices);
+  amd_gpu_probe(devices, num_devices);
   return 0;
 }
 

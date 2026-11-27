@@ -15,7 +15,7 @@ LVGL_INCLUDES = -I. -I$(LVGL_DIR) -I$(LVGL_SRC_DIR) -I../user -I../include/lvgl 
 TARGET = lvglanet.elf
 
 # Main test program objects
-OBJS = lvgl_port.o string_compat.o libgcc_compat.o lvgl_stubs.o ../test/syscalls.o ../user/libuser.o
+OBJS = lvgl_port.o string_compat.o libgcc_compat.o lvgl_stubs.o ../user/libuser.o
 # Video player objects
 VIDEO_OBJS = ../video/video_player.o ../video/video_player_net.o ../video/video_player_decode.o ../video/video_simple_udp.o ../video/video_player_socket_compat.o ../video/video_player_os_stats.o ../video/video_kmalloc_compat.o
 
@@ -97,17 +97,7 @@ LVGL_SRC = \
 
 LVGL_OBJS = $(LVGL_SRC:.c=.o)
 
-all: $(TARGET) text_test.elf readlog.elf
-
-# Simple text mode test (no LVGL, no framebuffer)
-text_test.o: text_test.c
-	@echo "Compiling text_test.c..."
-	@$(CC) $(CFLAGS) -I../user -c $< -o $@
-
-text_test.elf: text_test.o ../user/libuser.o ../test/syscalls.o ../lvgl/string_compat.o ../lvgl/libgcc_compat.o
-	@echo "Linking $@..."
-	@$(LD) $(LDFLAGS) -o $@ $^
-	@echo "Built $@ successfully!"
+all: $(TARGET)
 
 # Main test program - lvglanet.c
 lvglanet.o: lvglanet.c
@@ -136,10 +126,6 @@ lvgl_stubs.o: ../lvgl/lvgl_stubs.c
 	@echo "Compiling libuser.c..."
 	$(CC) $(CFLAGS) -I../user -c ../user/libuser.c -o ../user/libuser.o
 
-../test/syscalls.o:
-	@echo "Assembling syscalls.S..."
-	@$(AS) $(ASFLAGS) -c ../test/syscalls.S -o ../test/syscalls.o
-
 # Video player source files
 ../video/%.o: ../video/%.c
 	@echo "Compiling $<..."
@@ -158,7 +144,7 @@ $(TARGET): lvglanet.o $(OBJS) $(VIDEO_OBJS) $(LVGL_OBJS)
 
 clean:
 	@echo "Cleaning..."
-	@rm -f lvglanet.o lvgl_port.o string_compat.o libgcc_compat.o lvgl_stubs.o $(TARGET)
+	@rm -f lvglanet.o lvgl_port.o string_compat.o libgcc_compat.o lvgl_stubs.o $(TARGET) ../test/syscalls.o
 	@rm -f ../user/libuser.o
 	@rm -f ../video/*.o
 	@find $(LVGL_SRC_DIR) -name "*.o" -type f -delete 2>/dev/null || true

@@ -30,7 +30,7 @@ void lv_display_flush_cb(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_colo
     flush_count++;
 
     // 🔥 每次刷新都在左上角画蓝色方块（显示回调被调用的标志）
-    for (int y = 0; y < 30 && y < (int32_t)fb_height; y++) {
+    for (int y = 30; y < 30 && y < (int32_t)fb_height; y++) {
         for (int x = 0; x < 30 && x < (int32_t)fb_width; x++) {
             fb_virt[y * (fb_pitch / 4) + x] = 0xFF0000FF;  // 蓝色
         }
@@ -153,7 +153,7 @@ int lvgl_display_init(void) {
 
     // 🔥 调试：在 framebuffer 初始化后立即绘制一个紫色方块
     log_append("=== Framebuffer initialized, drawing test square ===");
-    for (int y = 10; y < 60; y++) {
+    for (int y = 60; y < 60; y++) {
         for (int x = 10; x < 60; x++) {
             fb_virt[y * (fb_pitch / 4) + x] = 0xFF800080;  // 紫色
         }
@@ -195,7 +195,7 @@ int lvgl_display_init(void) {
            //lv_disp_get_hor_res(disp), lv_disp_get_ver_res(disp));
 
     // 创建一个定时器来触发LVGL处理
-    lv_timer_t *timer = lv_timer_create(lv_timer_handler, 5, NULL);
+    lv_timer_t *timer = NULL;
     if (!timer) {
         //printf("[LVGL] WARNING: Failed to create timer\n");
     } else {

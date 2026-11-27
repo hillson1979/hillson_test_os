@@ -35,6 +35,8 @@
 #include <kernel/usb_hub.h>
 #include <kernel/usb_xhci.h>
 #include <kernel/rtl8188eu_wifi.h>
+#include <kernel/aic8800dc_wifi.h>
+#include <usb_msc.h>
 #include <mm/kheap.h>
 
 extern void kernel_usb_status_line(const char *stage, const char *detail);
@@ -333,6 +335,7 @@ void usb_destroy_dev(struct usb_dev_t *dev)
     }
 
     rtl8188eu_usb_remove(dev);
+    aic8800dc_usb_remove(dev);
 
     // remove USB hub
     if(dev->class == 0x09)
@@ -601,8 +604,8 @@ uint8_t usb_setup_transaction(struct usb_transfer_t *transfer,
 }
 
 
-void usb_in_transaction(struct usb_transfer_t *transfer, 
-                        int ctrl_handshake, void *buf, size_t len)
+int usb_in_transaction(struct usb_transfer_t *transfer,
+                       int ctrl_handshake, void *buf, size_t len)
 {
     struct usb_transaction_t *transaction;
     size_t minlen;
@@ -639,7 +642,7 @@ void usb_in_transaction(struct usb_transfer_t *transfer,
 
     if(!(transaction = usb_alloc_transaction()))
     {
-        return;
+        return -ENOMEM;
     }
 
     transaction->dev = transfer->dev;
@@ -658,25 +661,40 @@ void usb_in_transaction(struct usb_transfer_t *transfer,
     if(!transfer->dev || !transfer->dev->ops || !transfer->dev->ops->in_transaction)
     {
         usb_printk("usb: device with NULL in_transaction() function\n");
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
-    else
-    {
-        transfer->dev->ops->in_transaction(transaction);
-        APPEND_TRANSACTION(transfer, transaction);
-        transfer->endpoint->toggle = !(transfer->endpoint->toggle);
 
-        if(remaining)
-        {
-            //usb_printk("usb_in_transaction: remaining %d, pktsz %d, len %ld, minlen %ld\n", remaining, transfer->pktsz, len, minlen);
-            usb_in_transaction(transfer, transfer->endpoint->toggle,
-                                            (char *)buf + minlen, len);
-        }
+    transfer->setup_error = 0;
+    transfer->dev->ops->in_transaction(transaction);
+    if(transfer->setup_error)
+    {
+        /* The HC could not queue this transaction (e.g. DMA buffer
+         * allocation failed).  Drop it instead of appending it to the
+         * transfer; a doorbell on an empty ring would otherwise look
+         * like a queued request to the caller. */
+        if(transaction->data && transfer->dev->ops->free_transaction_data)
+            transfer->dev->ops->free_transaction_data(transaction);
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
+    APPEND_TRANSACTION(transfer, transaction);
+    transfer->endpoint->toggle = !(transfer->endpoint->toggle);
+
+    if(remaining)
+    {
+        //usb_printk("usb_in_transaction: remaining %d, pktsz %d, len %ld, minlen %ld\n", remaining, transfer->pktsz, len, minlen);
+        if(usb_in_transaction(transfer, transfer->endpoint->toggle,
+                                            (char *)buf + minlen, len) < 0)
+            return -ENOMEM;
+    }
+
+    return 0;
 }
 
 
-void usb_out_transaction(struct usb_transfer_t *transfer, 
-                         int ctrl_handshake, void *buf, size_t len)
+int usb_out_transaction(struct usb_transfer_t *transfer,
+                        int ctrl_handshake, void *buf, size_t len)
 {
     struct usb_dev_t *dev = transfer->dev;
     struct usb_transaction_t *transaction;
@@ -702,7 +720,7 @@ void usb_out_transaction(struct usb_transfer_t *transfer,
 
     if(!(transaction = usb_alloc_transaction()))
     {
-        return;
+        return -ENOMEM;
     }
 
     transaction->dev = transfer->dev;
@@ -721,20 +739,33 @@ void usb_out_transaction(struct usb_transfer_t *transfer,
     if(!dev || !dev->ops || !dev->ops->out_transaction)
     {
         usb_printk("usb: device with NULL out_transaction() function\n");
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
-    else
-    {
-        dev->ops->out_transaction(transaction);
-        APPEND_TRANSACTION(transfer, transaction);
-        transfer->endpoint->toggle = !(transfer->endpoint->toggle);
 
-        if(remaining)
-        {
-            //usb_printk("usb_out_transaction: remaining %d\n", remaining);
-            usb_out_transaction(transfer, transfer->endpoint->toggle,
-                                            (char *)buf + minlen, len);
-        }
+    transfer->setup_error = 0;
+    dev->ops->out_transaction(transaction);
+    if(transfer->setup_error)
+    {
+        /* Same as usb_in_transaction: a transaction the HC could not
+         * queue must not be scheduled. */
+        if(transaction->data && dev->ops->free_transaction_data)
+            dev->ops->free_transaction_data(transaction);
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
+    APPEND_TRANSACTION(transfer, transaction);
+    transfer->endpoint->toggle = !(transfer->endpoint->toggle);
+
+    if(remaining)
+    {
+        //usb_printk("usb_out_transaction: remaining %d\n", remaining);
+        if(usb_out_transaction(transfer, transfer->endpoint->toggle,
+                                            (char *)buf + minlen, len) < 0)
+            return -ENOMEM;
+    }
+
+    return 0;
 }
 
 
@@ -1037,9 +1068,12 @@ int usb_get_config_descriptor(struct usb_dev_t *dev)
                              endpoint->direction == USB_ENDPOINT_IN &&
                              !current_iface->endpoint_in)
                         current_iface->endpoint_in = endpoint;
-                    else if (!current_iface->endpoint_out)
+                    else if (endpoint->type == USB_ENDPOINT_BULK &&
+                             endpoint->direction == USB_ENDPOINT_OUT &&
+                             !current_iface->endpoint_out)
                         current_iface->endpoint_out = endpoint;
-                    else
+                    else if (endpoint->type == USB_ENDPOINT_BULK &&
+                             endpoint->direction == USB_ENDPOINT_OUT)
                         current_iface->endpoint_out2 = endpoint;
                 }
             }
@@ -1283,12 +1317,36 @@ int usb_setup_device(struct usb_dev_t *dev, unsigned int addr)
                 usb_printk("usb: RTL8188EUS wireless adapter detected\n");
                 res = rtl8188eu_usb_probe(iface);
             }
+            else if(aic8800dc_usb_match(dev))
+            {
+                found = 1;
+                /* Enumeration runs from the desktop's periodic USB poll.
+                 * Register the interface only; firmware boot has synchronous
+                 * bulk transfers and belongs to an explicit Wi-Fi action. */
+                usb_printk("usb: AIC8800DC wireless adapter detected; "
+                           "firmware boot deferred\n");
+                res = aic8800dc_usb_register(iface);
+            }
             else if(iface->desc.class == 0x08 && iface->desc.subclass == 0x06)   // MSD
             {
                 found = 1;
-                usb_printk("usb: setting up Mass Storage Device (MSD)\n");
-                kernel_usb_msc_status_line("usb class", "mass storage detected");
-                res = init_msd(iface);
+                if (dev->vendor == AIC8800DC_USB_VENDOR_ID &&
+                    dev->product == AIC8800DC_USB_STORAGE_PRODUCT_ID) {
+                    /* The AIC8800DC first enumerates as a virtual CD-ROM.
+                     * Eject it (same as the upstream udev rule) so the
+                     * chip re-enumerates as the WLAN device; the xHCI
+                     * poll loop then probes it again as 0x88dc. */
+                    usb_printk("usb: AIC8800DC mass-storage mode; "
+                               "ejecting to switch to WLAN\n");
+                    kernel_usb_msc_status_line("usb class",
+                                               "AIC8800DC storage mode - ejecting");
+                    res = usb_msd_eject(iface);
+                    xhci_request_msc_port_rescan();
+                } else {
+                    usb_printk("usb: setting up Mass Storage Device (MSD)\n");
+                    kernel_usb_msc_status_line("usb class", "mass storage detected");
+                    res = init_msd(iface);
+                }
             }
             else if(iface->desc.class == 0x03)
             {

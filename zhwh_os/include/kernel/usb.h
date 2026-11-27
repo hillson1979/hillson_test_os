@@ -90,7 +90,7 @@ static inline int ksprintf(char *buf, int sz, const char *fmt, ...) {
     int ret;
     va_list ap;
     va_start(ap, fmt);
-    /* Simple stub â€?just write a null terminator */
+    /* Simple stub ï¿½?just write a null terminator */
     *buf = '\0';
     va_end(ap);
     return 0;
@@ -266,6 +266,9 @@ struct usb_transfer_t {
     uint16_t actual_length; /* Bytes completed by the HC for the last event */
     uint8_t  freq;
     uint8_t  need_clear_halt; /* Set by STALL handler, processed deferred */
+    uint8_t  setup_error;   /* HC set this when a transaction could not be
+                               built (e.g. DMA buffer alloc failed); the
+                               usb_*_transaction wrappers propagate it */
     void    *data;          /* HC-specific transfer data (QH/ED pointer) */
     void   (*callback)(void *);
     void    *callback_arg;
@@ -282,6 +285,7 @@ struct usb_interface_t {
     struct usb_dev_t *usb;
     struct usb_endpoint_t *endpoint_in;
     struct usb_endpoint_t *endpoint_out;
+    struct usb_endpoint_t *endpoint_in2;  /* Second bulk IN (AIC msg pipe) */
     struct usb_endpoint_t *endpoint_out2;
     struct usb_endpoint_t *endpoint_interrupt;
     uint32_t cur_tag;
@@ -339,7 +343,7 @@ struct usb_dev_t {
 };
 
 /*
- * HC controller types â€?each HCI driver defines its own dev struct.
+ * HC controller types ï¿½?each HCI driver defines its own dev struct.
  * These are declared in usb_uhci.h, usb_ehci.h, usb_ohci.h.
  */
 
@@ -371,10 +375,10 @@ uint8_t usb_setup_transaction(struct usb_transfer_t *transfer,
                                uint8_t type, uint8_t req,
                                uint8_t hival, uint8_t loval,
                                uint16_t index, uint16_t len);
-void usb_in_transaction(struct usb_transfer_t *transfer,
+int usb_in_transaction(struct usb_transfer_t *transfer,
+                        int ctrl_handshake, void *buf, size_t len);
+int usb_out_transaction(struct usb_transfer_t *transfer,
                          int ctrl_handshake, void *buf, size_t len);
-void usb_out_transaction(struct usb_transfer_t *transfer,
-                          int ctrl_handshake, void *buf, size_t len);
                             
 
 /* Control transfer helpers */

@@ -40,6 +40,10 @@ private:
     char  m_history[20][256];  // command history
     int   m_histCount;
     int   m_histIdx;
+    bool  m_usbLogPaging;
+    int   m_usbLogOffset;
+
+    void showUsbLogPage();
 };
 
 #endif // QTERMINAL_H
