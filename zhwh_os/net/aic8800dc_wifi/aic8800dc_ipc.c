@@ -90,6 +90,20 @@ static int aic8800dc_mm_set_stack_start(void)
                    attempt, ret);
         tick_delay(500000);
     }
+    /* Diagnostic: is the ROM debug task still alive, and are the fw and
+     * the FMAC patch in place? */
+    {
+        uint32_t v;
+        if (aic8800dc_mem_read(0x40500000u, &v) == 0)
+            usb_printk("aic8800dc: post-start mem[0x40500000]=0x%08x\n", v);
+        else
+            usb_printk("aic8800dc: post-start mem read failed; ROM debug "
+                       "task down\n");
+        if (aic8800dc_mem_read(0x00150000u, &v) == 0)
+            usb_printk("aic8800dc: post-start mem[0x00150000]=0x%08x\n", v);
+        if (aic8800dc_mem_read(0x00180000u, &v) == 0)
+            usb_printk("aic8800dc: post-start mem[0x00180000]=0x%08x\n", v);
+    }
     return -EIO;
 }
 

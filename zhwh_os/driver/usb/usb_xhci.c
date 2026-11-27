@@ -167,10 +167,134 @@ static volatile struct xhci_dev_t *first_xhci = NULL;
 volatile int g_xhci_init_complete = 0;
 static struct usb_dev_t *xhci_wifi_probe_attempted;
 
+/* Synchronous transfer scratch buffers. The OS performs one USB transfer
+ * at a time, so a small rotating pool replaces the per-transaction
+ * allocations that would otherwise exhaust the 8 MB DMA region (the DMA
+ * bump allocator cannot free). Slots stay valid until their transfer
+ * completes; four slots cover the worst case of one pending HID re-arm
+ * plus one bulk TD. Oversized transfers fall back to the bump pool. */
+#define XHCI_XFER_POOL_SLOTS     4
+#define XHCI_XFER_POOL_SLOT_SIZE 1024
+
+static uint8_t *xhci_xfer_pool[XHCI_XFER_POOL_SLOTS];
+static uint32_t xhci_xfer_pool_phys[XHCI_XFER_POOL_SLOTS];
+static int xhci_xfer_pool_next = 0;
+
+static void *xhci_xfer_buf_alloc(uint32_t len, uint32_t *phys)
+{
+    void *buf;
+    int i;
+
+    if (len > XHCI_XFER_POOL_SLOT_SIZE || !phys)
+        return NULL;
+    if (!xhci_xfer_pool[0]) {
+        for (i = 0; i < XHCI_XFER_POOL_SLOTS; i++) {
+            xhci_xfer_pool[i] =
+                dma_alloc_coherent(XHCI_XFER_POOL_SLOT_SIZE,
+                                   &xhci_xfer_pool_phys[i]);
+            if (!xhci_xfer_pool[i])
+                return NULL;
+        }
+    }
+    buf = xhci_xfer_pool[xhci_xfer_pool_next];
+    *phys = xhci_xfer_pool_phys[xhci_xfer_pool_next];
+    xhci_xfer_pool_next = (xhci_xfer_pool_next + 1) % XHCI_XFER_POOL_SLOTS;
+    return buf;
+}
+
 /* Physical-machine diagnostics: solve the low-speed HID device first. */
 #define XHCI_ENUM_SLOT_LIMIT 8
 static int g_usb_msc_runtime_enabled = 0;
 static volatile int g_xhci_msc_rescan_requested;
+static uint32_t xhci_csc_events = 0;
+
+/* PC speaker diagnostics: audible progress beacons that survive a frozen
+ * display. xhci_beep() is used for boot milestones; the poll loop emits a
+ * short click every 65536 iterations as a liveness heartbeat. */
+static void xhci_speaker_on(void)
+{
+    outb(0x61, (uint8_t)(inb(0x61) | 3));
+}
+
+static void xhci_speaker_off(void)
+{
+    outb(0x61, (uint8_t)(inb(0x61) & ~3));
+}
+
+void xhci_beep(int count, int on_ms, int off_ms)
+{
+    int i;
+
+    for (i = 0; i < count; i++) {
+        xhci_speaker_on();
+        tick_delay(on_ms * 1000);
+        xhci_speaker_off();
+        if (off_ms)
+            tick_delay(off_ms * 1000);
+    }
+}
+
+/* Liveness beacon drawn directly into the VBE framebuffer (mapped at
+ * 0xF0000000): a small block in the top-left corner alternates colour
+ * while the xHCI poll loop is alive, visible even when the desktop UI
+ * is frozen. */
+extern uint32_t vbe_get_framebuffer(void);
+extern void vbe_get_resolution(uint16_t *width, uint16_t *height);
+extern uint8_t vbe_get_bpp(void);
+extern uint16_t vbe_get_pitch(void);
+
+/* The block colour doubles as a boot-progress marker: stages set the
+ * colour via xhci_fb_set_color(); if the kernel hangs, the block keeps
+ * showing the last stage's colour. A subtle blink (low bit toggled
+ * every 4096 iterations) shows poll-loop liveness. */
+static uint32_t xhci_fb_color = 0x00FF2020u;
+
+void xhci_fb_set_color(uint32_t color)
+{
+    xhci_fb_color = color;
+}
+
+static void xhci_fb_heartbeat(uint32_t tick)
+{
+    uint16_t w = 0, h = 0;
+    uint8_t bpp = vbe_get_bpp();
+    uint16_t pitch = vbe_get_pitch();
+    volatile uint8_t *fb = (volatile uint8_t *)0xF0000000u;
+    static int logged = 0;
+    int x, y;
+
+    if (!logged) {
+        logged = 1;
+        usb_printk("xhci: fb heartbeat bpp=%d pitch=%d\n", bpp, pitch);
+    }
+    if (!vbe_get_framebuffer())
+        return;
+    vbe_get_resolution(&w, &h);
+    if (!w || !h || !pitch || w < 16 || h < 16)
+        return;
+
+    if (bpp == 32) {
+        volatile uint32_t *p = (volatile uint32_t *)fb;
+        uint32_t c32 = xhci_fb_color;
+        if ((tick & 1u) == 0)
+            c32 ^= 0x00101010u; /* liveness blink */
+        for (y = 0; y < 12; y++)
+            for (x = 0; x < 12; x++)
+                p[(uint32_t)(4 + y) * (pitch / 4u) + 4u + (uint32_t)x] = c32;
+    } else if (bpp == 24) {
+        uint8_t c24 = (uint8_t)(xhci_fb_color & 0xFFu);
+        if ((tick & 1u) == 0)
+            c24 ^= 0x10u;
+        for (y = 0; y < 12; y++)
+            for (x = 0; x < 12; x++) {
+                uint32_t off = (uint32_t)(4 + y) * pitch +
+                               (uint32_t)(4 + x) * 3u;
+                fb[off] = c24;
+                fb[off + 1] = c24;
+                fb[off + 2] = c24;
+            }
+    }
+}
 /* One eject attempt per boot for the AIC8800DC virtual CD-ROM, so a chip
  * that fails to switch cannot cause an enumeration/eject loop. */
 static int aic8800dc_storage_eject_attempted = 0;
@@ -2655,7 +2779,16 @@ static void xhci_in_transaction(struct usb_transaction_t *transaction)
             xfer_len = transfer->endpoint->mps;
 
         uint32_t data_phys;
-        void *data_buf = dma_alloc_coherent(xfer_len, &data_phys);
+        void *data_buf;
+        /* Interrupt buffers stay armed between events and must not come
+         * from the rotating bulk pool. */
+        if (transfer->type == USB_TRANSFER_INTERRUPT)
+            data_buf = dma_alloc_coherent(xfer_len, &data_phys);
+        else {
+            data_buf = xhci_xfer_buf_alloc(xfer_len, &data_phys);
+            if (!data_buf)
+                data_buf = dma_alloc_coherent(xfer_len, &data_phys);
+        }
         if (!data_buf) {
             usb_printk("%s: failed to alloc IN buffer\n", "xhci");
             return;
@@ -3749,6 +3882,7 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
             usb_printk("xhci: AIC8800DC storage mode; ejecting to switch "
                        "to WLAN\n");
             kernel_usb_msc_status_line("MSC", "AIC8800DC storage mode - ejecting");
+            xhci_fb_set_color(0x009020FFu); /* purple: eject branch */
             tick_delay(500000);
             {
                 int eject_ret = usb_msd_eject(xhci->init_iface);
@@ -3758,6 +3892,7 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
                 else
                     xhci_request_msc_port_rescan();
             }
+            xhci_fb_set_color(0x0020FF90u); /* teal: eject done */
             if (xhci_cleanup_init_device(xhci) < 0)
                 return;
             xhci->init_port_phase = 0;
@@ -4143,7 +4278,14 @@ static void xhci_out_transaction(struct usb_transaction_t *transaction)
 
     if (transaction->len > 0 && transaction->buf) {
         uint32_t data_phys;
-        void *data_buf = dma_alloc_coherent(transaction->len, &data_phys);
+        void *data_buf;
+        if (transfer->type == USB_TRANSFER_INTERRUPT)
+            data_buf = dma_alloc_coherent(transaction->len, &data_phys);
+        else {
+            data_buf = xhci_xfer_buf_alloc(transaction->len, &data_phys);
+            if (!data_buf)
+                data_buf = dma_alloc_coherent(transaction->len, &data_phys);
+        }
         if (!data_buf) {
             usb_printk("%s: failed to alloc OUT buffer\n", "xhci");
             return;
@@ -4794,6 +4936,10 @@ int xhci_poll_transfer(struct usb_transfer_t *transfer)
         if (tr->ring && xhci_reset_endpoint_ring(xhci, slot_id, ep_val) == 0) {
             uint32_t ilen = transfer->endpoint->mps;
             if (ilen < 3) ilen = 3;
+            /* The re-armed TRB keeps this buffer until the next mouse
+             * event, which can be minutes away; it must NOT come from
+             * the rotating bulk pool (bulk traffic would overwrite it
+             * while the interrupt TRB is still pending). */
             uint32_t dp; void *db = dma_alloc_coherent(ilen, &dp);
             if (db) {
                 volatile struct usb_transaction_t *trans = transfer->trans_head;
@@ -5386,6 +5532,26 @@ void xhci_poll(void)
     volatile struct xhci_dev_t *xhci = first_xhci;
     volatile uint32_t port;
     uint32_t ready;
+    static uint32_t poll_heartbeat = 0;
+
+    /* Heartbeat on the USB status panel: the iteration counter lets a
+     * frozen screen show whether the poll loop is still alive, and the
+     * port/phase fields show whether the enum machine is churning. */
+    if ((++poll_heartbeat & 0xFFFF) == 0) {
+        char beat[64];
+        snprintf(beat, sizeof(beat), "iter=%u port=%d phase=%d csc=%d",
+                 (unsigned)poll_heartbeat,
+                 xhci ? (int)xhci->init_port_cursor : -1,
+                 xhci ? (int)xhci->init_port_phase : -1,
+                 (int)xhci_csc_events);
+        kernel_usb_msc_status_line("xhci poll", beat);
+    }
+    /* Redraw every iteration; the colour flips every 4096 iterations so
+     * the corner visibly blinks even if the desktop repaints over it. */
+    xhci_fb_heartbeat(poll_heartbeat >> 12);
+    /* Audible liveness click. */
+    if ((poll_heartbeat & 0xFFFF) == 0)
+        xhci_beep(1, 20, 0);
 
     while (xhci) {
         if (!(xhci->flags & XHCI_FLAG_RUN)) {
@@ -5449,6 +5615,7 @@ void xhci_poll(void)
 
             /* Connect Status Change */
             if (portsc & XHCI_PORT_CSC) {
+                xhci_csc_events++;
                 /* Clear CSC 闁?mask PED */
                 mmio_write32(reg, (portsc & ~XHCI_PORT_PED) | XHCI_PORT_CSC);
 

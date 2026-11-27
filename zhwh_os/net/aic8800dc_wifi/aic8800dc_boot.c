@@ -644,11 +644,28 @@ static int aic8800dc_start_from_bootrom(void)
  * order. USB config and the patch/userconfig stages are non-fatal in the
  * upstream driver (errors are logged); the revision reads, patch upload,
  * WDT and app start are fatal. */
+extern void xhci_beep(int count, int on_ms, int off_ms);
+extern void xhci_fb_set_color(uint32_t color);
+
+/* Boot-progress colours for the on-screen marker block. The default
+ * colour is RED: it stays red until the probe runs, so a permanent red
+ * block means the kernel hangs before the deferred Wi-Fi probe. */
+#define AIC8800DC_MARK_RED     0x00FF2020u /* default: probe not started */
+#define AIC8800DC_MARK_ORANGE  0x00FF9020u /* probe running (early boot) */
+#define AIC8800DC_MARK_GREEN   0x0020FF20u /* system config done */
+#define AIC8800DC_MARK_BLUE    0x002020FFu /* FMAC patch uploaded */
+#define AIC8800DC_MARK_CYAN    0x0020FFFFu /* patch config done */
+#define AIC8800DC_MARK_YELLOW  0x00FFFF20u /* app started */
+#define AIC8800DC_MARK_WHITE   0x00F0F0F0u /* handshake done */
+#define AIC8800DC_MARK_MAGENTA 0x00FF20FFu /* handshake failed */
+
 int aic8800dc_boot_sequence(void)
 {
     int ret;
 
     usb_printk("aic8800dc: boot sequence start\n");
+    xhci_fb_set_color(AIC8800DC_MARK_ORANGE);
+    xhci_beep(1, 80, 0);
 
     /* The chip re-enumerated as 88dc moments ago and its ROM firmware
      * needs time before it answers debug requests; the first bulk
@@ -660,13 +677,23 @@ int aic8800dc_boot_sequence(void)
     ret = aic8800dc_system_config();
     if (ret < 0)
         return ret;
+    xhci_fb_set_color(AIC8800DC_MARK_GREEN);
 
     ret = aic8800dc_patch_load();
     if (ret < 0)
         return ret;
+    xhci_fb_set_color(AIC8800DC_MARK_BLUE);
 
     aic8800dc_patch_config();
     aic8800dc_userconfig_load();
+    xhci_fb_set_color(AIC8800DC_MARK_CYAN);
+
+    /* NOTE: do NOT upload lmacfw_rf_8800dc.bin here. The 0x150000 region
+     * is the ROM debug task's own RAM; overwriting it corrupts the chip's
+     * USB state and freezes the whole xHCI controller (mouse included).
+     * The upstream driver uploads this image only in RF test mode, after
+     * the firmware has fully taken over USB. Normal mode boots the ROM
+     * firmware. */
 
     if (chip_sub_id < 2u) {
         ret = aic8800dc_wdt_config();
@@ -677,13 +704,20 @@ int aic8800dc_boot_sequence(void)
     ret = aic8800dc_start_from_bootrom();
     if (ret < 0)
         return ret;
+    xhci_fb_set_color(AIC8800DC_MARK_YELLOW);
+    xhci_beep(3, 80, 100);
 
     /* The firmware is running; finish the post-boot init over the MM
      * task (rwnx_cfg80211_init equivalent). Failures are reported here
      * but do not undo the successful boot. */
     ret = aic8800dc_post_boot_handshake();
-    if (ret < 0)
+    if (ret < 0) {
         usb_printk("aic8800dc: post-boot handshake failed (%d)\n", ret);
+        xhci_fb_set_color(AIC8800DC_MARK_MAGENTA);
+        xhci_beep(1, 500, 0);
+    } else {
+        xhci_fb_set_color(AIC8800DC_MARK_WHITE);
+    }
     return 0;
 }
 

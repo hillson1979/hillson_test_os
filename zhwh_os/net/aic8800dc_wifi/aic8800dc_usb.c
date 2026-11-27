@@ -507,12 +507,26 @@ int aic8800dc_upload_firmware(const char *name)
     usb_printk("aic8800dc: uploading %s size=%u address=0x%08x\n",
                name, size, address);
     for (offset = 0; offset < size; offset += chunk) {
+        uint8_t tail[512];
+        const uint8_t *src;
+        uint32_t src_len;
+
         chunk = size - offset;
         if (chunk > 512u)
             chunk = 512u;
+        src = (const uint8_t *)data + offset;
+        src_len = chunk;
+        /* The ROM rejects block writes whose length is not a multiple
+         * of 4; pad the final chunk with zeros. */
+        if (chunk & 3u) {
+            memcpy(tail, src, chunk);
+            memset(tail + chunk, 0, 4u - (chunk & 3u));
+            src = tail;
+            src_len = (chunk + 3u) & ~3u;
+        }
         if (aic8800dc_build_mem_write_frame(address + offset,
-                                            (uint8_t *)data + offset,
-                                            chunk, frame, sizeof(frame),
+                                            src, src_len,
+                                            frame, sizeof(frame),
                                             &frame_size) < 0) {
             aic8800dc_firmware_release(data);
             return -EINVAL;
