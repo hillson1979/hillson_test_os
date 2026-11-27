@@ -86,6 +86,7 @@ C_SOURCES += net/aic8800dc_wifi/aic8800dc_usb.c # AIC8800DC USB WiFi bring-up st
 C_SOURCES += net/aic8800dc_wifi/aic8800dc_firmware.c # AIC8800DC embedded firmware loader
 C_SOURCES += net/aic8800dc_wifi/aic8800dc_boot.c # AIC8800DC firmware boot sequence
 C_SOURCES += net/aic8800dc_wifi/aic8800dc_ipc.c # AIC8800DC post-boot handshake (MM task)
+C_SOURCES += net/aic8800dc_wifi/aic8800dc_scan.c # AIC8800DC full-MAC Wi-Fi scan (SCANU task)
 C_SOURCES += net/aic8800dc_wifi/aic8800dc_boot_tables.c # generated from upstream compat tables
 C_SOURCES += net/aic8800dc_wifi/embedded/aic8800dc_fw_userconfig.c
 C_SOURCES += net/aic8800dc_wifi/embedded/aic8800dc_fw_patch.c

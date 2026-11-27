@@ -4286,7 +4286,7 @@ int xhci_probe_deferred_wifi(void)
             struct usb_dev_t *usb = xhci->slots[slot].usb;
             struct usb_interface_t *iface;
 
-            if (!usb || !rtl8188eu_usb_match(usb))
+            if (!usb)
                 continue;
             for (iface = usb->interfaces; iface; iface = iface->next) {
                 if (!iface->endpoint_in || !iface->endpoint_out ||
@@ -4295,11 +4295,25 @@ int xhci_probe_deferred_wifi(void)
                     iface->endpoint_in->direction != USB_ENDPOINT_IN ||
                     iface->endpoint_out->direction != USB_ENDPOINT_OUT)
                     continue;
-                xhci_wifi_probe_attempted = usb;
                 if (rtl8188eu_usb_match(usb)) {
+                    xhci_wifi_probe_attempted = usb;
                     usb_printk("xhci: deferred RTL8188 probe for %04x:%04x\n",
                                usb->vendor, usb->product);
                     return rtl8188eu_usb_probe(iface);
+                }
+                if (aic8800dc_usb_match(usb)) {
+                    /* Register the WLAN device only; the firmware boot
+                     * sequence has synchronous bulk transfers and runs
+                     * when the user invokes a Wi-Fi action (same split
+                     * as the legacy usb_setup_device path). */
+                    if (aic8800dc_usb_register(iface) < 0) {
+                        usb_printk("xhci: AIC8800DC register failed\n");
+                        return -ENODEV;
+                    }
+                    xhci_wifi_probe_attempted = usb;
+                    usb_printk("xhci: deferred AIC8800DC probe for "
+                               "%04x:%04x\n", usb->vendor, usb->product);
+                    return 0;
                 }
             }
         }

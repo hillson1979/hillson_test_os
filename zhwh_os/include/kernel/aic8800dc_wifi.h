@@ -17,6 +17,14 @@ struct usb_interface_t;
 #define AIC8800DC_HOST_START_APP_AUTO  1u
 #define AIC8800DC_HOST_START_APP_DUMMY 5u
 
+/* USB configuration-frame type byte (upstream usb_type enum).  Host->FW
+ * frames go out with CFG_TX/CFG_CMD_RSP (0x11); FW->host confirmations
+ * and indications arrive as CFG_CMD_RSP (0x11) or CFG_DATA_CFM (0x12). */
+#define AIC8800DC_USB_TYPE_CFG         0x10u
+#define AIC8800DC_USB_TYPE_CFG_TX      0x11u
+#define AIC8800DC_USB_TYPE_CFG_CFM     0x11u
+#define AIC8800DC_USB_TYPE_CFG_DATA_CFM 0x12u
+
 enum aic8800dc_state {
     AIC8800DC_ABSENT = 0,
     AIC8800DC_DETECTED,
@@ -133,7 +141,24 @@ void aic8800dc_usb_remove(struct usb_dev_t *usb);
 int aic8800dc_usb_bulk_read(void *buffer, uint32_t length);
 int aic8800dc_usb_bulk_write(const void *buffer, uint32_t length);
 int aic8800dc_wifi_status(void);
+/* True once the firmware boot sequence and post-boot handshake are done. */
+int aic8800dc_wifi_ready(void);
+
+/* One Wi-Fi network found by aic8800dc_wifi_scan(). */
+struct aic8800dc_scan_result {
+    uint8_t ssid[32];
+    uint8_t ssid_len;
+    uint8_t bssid[6];
+    uint16_t freq;
+    int8_t rssi;
+    uint8_t rsn;
+    uint8_t privacy;
+};
+/* Full-MAC scan: MM_START + MM_ADD_IF (first call), SCANU_START_REQ and
+ * result collection.  Returns the number of networks found. */
 int aic8800dc_wifi_scan(void);
+/* Snapshot of the last scan, for wifi_connect(). */
+const struct aic8800dc_scan_result *aic8800dc_scan_result_get(uint32_t *count);
 int aic8800dc_wifi_connect(const char *ssid, const char *password);
 int aic8800dc_wifi_disconnect(void);
 

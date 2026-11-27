@@ -699,13 +699,14 @@ int aic8800dc_boot_sequence(void)
     xhci_beep(3, 80, 100);
 
     /* The firmware is running; finish the post-boot init over the MM
-     * task (rwnx_cfg80211_init equivalent). Failures are reported here
-     * but do not undo the successful boot. */
+     * task (rwnx_cfg80211_init equivalent). Propagate handshake failures
+     * so callers cannot start scanning an incompletely initialized PHY. */
     ret = aic8800dc_post_boot_handshake();
     if (ret < 0) {
         usb_printk("aic8800dc: post-boot handshake failed (%d)\n", ret);
         xhci_fb_set_stage(7);
         xhci_beep(1, 500, 0);
+        return ret;
     } else {
         xhci_fb_set_stage(6);
     }

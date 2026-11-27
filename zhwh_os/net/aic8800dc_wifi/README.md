@@ -27,9 +27,11 @@ xHCI async enumeration state machine detects it and sends a SCSI
 `START_STOP_UNIT` eject over Bulk-Only Transport (same as the upstream
 udev `eject` rule) before the boot-time MSC disable would drop the
 device. The chip re-enumerates as `a69c:88dc`, the port CSC handler
-re-enumerates it, and the deferred Wi-Fi probe runs the boot sequence.
-`usb_msd_eject()` (in `usb_msd.c`) is reused by the legacy USB
-dispatcher path as well.
+re-enumerates it, and the deferred Wi-Fi probe (`xhci_probe_deferred_wifi`)
+registers it with the driver; the firmware boot sequence itself runs on
+the first explicit Wi-Fi action (`aic8800dc_wifi_start()` from
+`SYS_WIFI_SCAN`). `usb_msd_eject()` (in `usb_msd.c`) is reused by the
+legacy USB dispatcher path as well.
 
 The probe runs the upstream 8800DC boot sequence from `aic8800_fdrv`
 (`aic8800dc_boot.c`), in upstream call order, and it has been verified
@@ -71,8 +73,18 @@ reference; the boot path selects the non-IPC names, matching the shipped
 driver configuration (`CONFIG_FOR_IPCAM = n`). Bluetooth firmware loading is
 not integrated.
 
-Wi-Fi
-service is not registered; scan/connect/disconnect return `-ENOSYS` while a
+Wi-Fi scan is implemented as a full-MAC operation (`aic8800dc_scan.c`),
+ported from the upstream wext path (`aicwf_set_scan` /
+`rwnx_send_scanu_req`): the first scan brings the STA VIF up exactly like
+the first upstream `rwnx_open()` (`MM_START_REQ` with a zeroed phy_cfg —
+the upstream fork never fills `rwnx_hw->phy.cfg` — then `MM_ADD_IF_REQ`
+with the efuse MAC address), sends `SCANU_START_REQ` over the msg pipe
+and collects the `SCANU_START_CFM_ADDTIONAL` /
+`SCANU_RESULT_IND` (beacon and probe-response frames) /
+`SCANU_START_CFM` stream. Request structs replicate the upstream
+host-side natural alignment byte for byte. Results are deduplicated by
+BSSID and exposed through `aic8800dc_scan_result_get()` for the future
+connect path. `connect`/`disconnect` still return `-ENOSYS` while a
 matching adapter is present.
 
 The driver exports the firmware names and upstream load addresses through
@@ -104,11 +116,8 @@ depends on chip revision and IPC mode, as implemented in the supplied Linux
 `aicwf_compat_8800dc.c`. The source driver's license is included as `LICENSE`;
 preserve it and the upstream notices when extending this port.
 
-Next required work is the AIC firmware IPC and the post-boot handshake from the
-upstream `rwnx_cfg80211_init` path: `MM_SET_STACK_START_REQ`,
-`MM_GET_FW_VERSION_REQ`, the RF init IPC commands
-(`aicwf_set_rf_config_8800dc`: txpwr level/ofst requests, the TX/RX gain
-tables, RF calibration), the MAC address request, and adapting Ethernet RX/TX
+Next required work is the connect path (`SM_CONNECT_REQ` / key install /
+join, following the upstream wext join flow) and adapting Ethernet RX/TX
 to `net_device_t`.
 
 Hardware bring-up notes (all discovered during on-machine testing):

@@ -23,13 +23,9 @@ static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
     { "aic_userconfig_8800dc.txt",        0 },
 };
 
-#define AIC8800DC_USB_TYPE_CFG 0x10u
-#define AIC8800DC_USB_TYPE_CFG_CFM 0x11u
-#define AIC8800DC_USB_TYPE_CFG_DATA_CFM 0x12u
-/* Host->FW config frames use type 0x11 on the wire (see upstream
- * aicwf_set_cmd_tx), and carry a 4-byte dummy word between the USB
- * header and the lmac_msg header. RX frames have no dummy word. */
-#define AIC8800DC_USB_TYPE_CFG_TX 0x11u
+/* USB frame type constants live in <kernel/aic8800dc_wifi.h>.  Host->FW
+ * config frames carry a 4-byte dummy word between the USB header and the
+ * lmac_msg header (see upstream aicwf_set_cmd_tx); RX frames have none. */
 #define AIC8800DC_USB_HDR_TX_SIZE 8u
 #define AIC8800DC_TASK_DBG 1u
 #define AIC8800DC_DRV_TASK_ID 100u
@@ -203,8 +199,12 @@ int aic8800dc_usb_send_config_frame(const void *frame, uint32_t frame_size)
         return -EINVAL;
     payload_size = (uint32_t)in[0] |
                    ((uint32_t)(in[1] & 0x0fu) << 8);
+    /* Normal LMAC messages use their exact wire length. The existing
+     * debug block-write builder may append up to three alignment bytes;
+     * accept either representation, but reject truncated/oversized frames. */
     if (!payload_size || payload_size > frame_size - 4u ||
-        frame_size != 4u + ((payload_size + 3u) & ~3u))
+        (frame_size != 4u + payload_size &&
+         frame_size != 4u + ((payload_size + 3u) & ~3u)))
         return -EINVAL;
     {
         int ret = aic8800dc_usb_bulk_write(frame, frame_size);
@@ -249,16 +249,18 @@ int aic8800dc_build_msg_frame(uint16_t id, uint16_t dest_id, uint16_t src_id,
 {
     uint8_t *out = (uint8_t *)frame;
     struct aic8800dc_lmac_msg *msg;
-    uint32_t payload_size, padded_size;
+    uint32_t payload_size;
 
     if (!frame || !frame_size || param_len > 512u || (param_len && !param))
         return -EINVAL;
     /* dummy(4) + lmac_msg header(8) + param */
     payload_size = 12u + param_len;
-    padded_size = (payload_size + 3u) & ~3u;
-    if (frame_capacity < 4u + padded_size)
+    /* Upstream aicwf_set_cmd_tx sends len + 8 exactly, including the
+     * USB header and dummy word. Extra alignment bytes are not part of
+     * the command: ADD_IF and ME_CHAN_CONFIG have 2-byte-aligned params. */
+    if (frame_capacity < 4u + payload_size)
         return -EINVAL;
-    memset(out, 0, 4u + padded_size);
+    memset(out, 0, 4u + payload_size);
     out[0] = (uint8_t)(payload_size & 0xffu);
     out[1] = (uint8_t)((payload_size >> 8) & 0x0fu);
     out[2] = AIC8800DC_USB_TYPE_CFG_TX;
@@ -269,7 +271,7 @@ int aic8800dc_build_msg_frame(uint16_t id, uint16_t dest_id, uint16_t src_id,
     msg->param_len = (uint16_t)param_len;
     if (param_len)
         memcpy(msg->param, param, param_len);
-    *frame_size = 4u + padded_size;
+    *frame_size = 4u + payload_size;
     return 0;
 }
 
@@ -311,7 +313,7 @@ int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
                    confirmation_id, ret);
         return -EIO;
     }
-    if (payload_size < 8u ||
+    if (payload_size < 12u ||
         ((const uint8_t *)payload)[0] != (uint8_t)confirmation_id ||
         ((const uint8_t *)payload)[1] != (uint8_t)(confirmation_id >> 8))
     {
@@ -724,9 +726,11 @@ int aic8800dc_wifi_status(void)
     return aic8800dc_state;
 }
 
-int aic8800dc_wifi_scan(void)
+/* True once the LMAC firmware boot sequence (including the post-boot
+ * handshake) has completed; the SCANU/MM task interface is up then. */
+int aic8800dc_wifi_ready(void)
 {
-    return aic8800dc_state == AIC8800DC_ABSENT ? -ENODEV : -ENOSYS;
+    return aic8800dc_state == AIC8800DC_DETECTED && aic8800dc_boot_complete;
 }
 
 int aic8800dc_wifi_connect(const char *ssid, const char *password)

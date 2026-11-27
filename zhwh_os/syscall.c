@@ -1028,8 +1028,8 @@ void syscall_dispatch(struct trapframe *tf) {
                 }
             }
             if (aic8800dc_wifi_status() == AIC8800DC_DETECTED) {
-                (void)aic8800dc_wifi_start();
-                tf->eax = aic8800dc_wifi_scan();
+                int ret = aic8800dc_wifi_start();
+                tf->eax = ret < 0 ? ret : aic8800dc_wifi_scan();
             } else {
                 tf->eax = rtl8188eu_wifi_scan();
             }
