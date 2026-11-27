@@ -22,14 +22,19 @@ upstream `DBG_MEM_READ_REQ`, `DBG_MEM_WRITE_REQ`, `DBG_MEM_BLOCK_WRITE_REQ`,
 bounded parser for configuration response frames, and a validated config-frame
 send entry point.
 
-The dongle first enumerates as a virtual CD-ROM (`a69c:5721`). The USB
-dispatcher detects it, sends a SCSI `START_STOP_UNIT` eject over
-Bulk-Only Transport (`usb_msd_eject()`, same as the upstream udev
-`eject` rule), and the chip re-enumerates as `a69c:88dc`, which the
-xHCI poll loop then probes.
+The dongle first enumerates as a virtual CD-ROM (`a69c:5721`). The
+xHCI async enumeration state machine detects it and sends a SCSI
+`START_STOP_UNIT` eject over Bulk-Only Transport (same as the upstream
+udev `eject` rule) before the boot-time MSC disable would drop the
+device. The chip re-enumerates as `a69c:88dc`, the port CSC handler
+re-enumerates it, and the deferred Wi-Fi probe runs the boot sequence.
+`usb_msd_eject()` (in `usb_msd.c`) is reused by the legacy USB
+dispatcher path as well.
 
 The probe runs the upstream 8800DC boot sequence from `aic8800_fdrv`
-(`aic8800dc_boot.c`), in upstream call order:
+(`aic8800dc_boot.c`), in upstream call order, and it has been verified
+end-to-end on physical hardware (a69c:88dc, chip_id=7/sub_id=1 U02):
+
 
 1. `aicwf_usb_config` — USB tuning registers when the ROM reports the
    pre-configuration signature (`mem[0x40200024] & 0xffff == 0x119`).
@@ -105,3 +110,17 @@ upstream `rwnx_cfg80211_init` path: `MM_SET_STACK_START_REQ`,
 (`aicwf_set_rf_config_8800dc`: txpwr level/ofst requests, the TX/RX gain
 tables, RF calibration), the MAC address request, and adapting Ethernet RX/TX
 to `net_device_t`.
+
+Hardware bring-up notes (all discovered during on-machine testing):
+- The chip's virtual CD-ROM (5721) refuses bulk commands until it sees the
+  `GetMaxLUN` class request; `usb_msd_eject()` sends it before the TUR poll.
+- Config frames go over the SECOND bulk endpoint pair (OUT 0x02 / IN 0x82,
+  the upstream "msg pipe"), not the data pair 0x01/0x81.
+- Host->FW frames carry a 4-byte dummy word between the USB header and the
+  lmac_msg header; FW->host e2a messages carry a 4-byte pattern word between
+  the message header and the parameters. The USB type byte on the wire is
+  0x11.
+- The mem-write/mask-write CFMs echo {memaddr, memdata} rather than a status
+  word; only block-write and start-app CFMs carry a real status.
+- xHCI endpoint contexts must be configured after SET_CONFIGURATION (USB2
+  ordering), and the Configure EP input-context buffer needs dci+3 contexts.

@@ -59,6 +59,24 @@ int aic8800dc_usb_send_config_frame(const void *frame, uint32_t frame_size);
 int aic8800dc_upload_firmware(const char *name);
 int aic8800dc_start_firmware(uint32_t boot_address, uint32_t boot_type);
 
+/* Generic host->fw message: builds a config frame (dummy word + lmac_msg)
+ * and performs one request/confirmation round trip over the msg pipe. */
+int aic8800dc_build_msg_frame(uint16_t id, uint16_t dest_id, uint16_t src_id,
+                              const void *param, uint32_t param_len,
+                              void *frame, uint32_t frame_capacity,
+                              uint32_t *frame_size);
+int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
+                               uint16_t confirmation_id, void *confirmation,
+                               uint32_t confirmation_capacity,
+                               uint32_t *confirmation_size);
+
+/* Post-boot handshake over the MM task: stack start, fw version, RF
+ * init (txpwr level/ofst, RF config tables, calibration) and the MAC
+ * address. Runs after the LMAC firmware has been started. */
+int aic8800dc_post_boot_handshake(void);
+/* MAC address read from efuse by the handshake. */
+int aic8800dc_mac_addr_get(uint8_t mac[6]);
+
 /* Debug-memory helpers, one USB round-trip each (request + confirmation). */
 int aic8800dc_mem_read(uint32_t address, uint32_t *value);
 int aic8800dc_mem_write32(uint32_t address, uint32_t value);

@@ -105,9 +105,19 @@ def main():
     ldpc = extract_array(text, "uint32_t ldpc_cfg_ram")
     agc = extract_array(text, "uint32_t agc_cfg_ram")
     txgain = extract_array(text, "uint32_t txgain_map", take=96)
+    txgain_tbl = extract_array(text, "uint32_t txgain_table[32]")
+    txgain_tbl1 = extract_array(text, "txgain_table_1[32]")
+    rxgain_20m = extract_array(text, "wifi_rxgain_table_24g_20m_8800dcdw[64]")
+    rxgain_40m = extract_array(text, "uint32_t rxgain_table_24g_40m[64]")
 
     if len(txgain) != 96:
         sys.exit(f"txgain_map: expected 96 entries, got {len(txgain)}")
+    if len(txgain_tbl) != 32 or len(txgain_tbl1) != 32:
+        sys.exit(f"txgain tables: expected 32/32, got "
+                 f"{len(txgain_tbl)}/{len(txgain_tbl1)}")
+    if len(rxgain_20m) != 64 or len(rxgain_40m) != 64:
+        sys.exit(f"rxgain tables: expected 64/64, got "
+                 f"{len(rxgain_20m)}/{len(rxgain_40m)}")
 
     with open(OUT, "w", encoding="utf-8") as f:
         f.write("/**\n")
@@ -127,10 +137,22 @@ def main():
                    "agc_cfg_ram")
         emit_array(f, "aic8800dc_txgain_map", txgain,
                    "txgain_map (non-FPGA branch, declared size 96)")
+        emit_array(f, "aic8800dc_txgain_table", txgain_tbl,
+                   "txgain_table (RF init IPC)")
+        emit_array(f, "aic8800dc_txgain_table_1", txgain_tbl1,
+                   "txgain_table_1 (RF init IPC)")
+        emit_array(f, "aic8800dc_wifi_rxgain_24g_20m", rxgain_20m,
+                   "wifi_rxgain_table_24g_20m_8800dcdw (RF init IPC)")
+        emit_array(f, "aic8800dc_rxgain_24g_40m", rxgain_40m,
+                   "rxgain_table_24g_40m (RF init IPC)")
 
     print(f"[extract] ldpc_cfg_ram: {len(ldpc)} words")
     print(f"[extract] agc_cfg_ram:  {len(agc)} words")
     print(f"[extract] txgain_map:   {len(txgain)} words")
+    print(f"[extract] txgain_table: {len(txgain_tbl)} words")
+    print(f"[extract] txgain_table_1: {len(txgain_tbl1)} words")
+    print(f"[extract] rxgain_24g_20m: {len(rxgain_20m)} words")
+    print(f"[extract] rxgain_24g_40m: {len(rxgain_40m)} words")
     print(f"[extract] -> {OUT}")
 
 

@@ -36,6 +36,7 @@
 #define SCSI_CMD_TEST_UNIT_READY        0x00
 #define SCSI_CMD_REQUEST_SENSE          0x03
 #define SCSI_CMD_INQUIRY                0x12
+#define SCSI_CMD_ALLOW_MEDIUM_REMOVAL   0x1E
 #define SCSI_CMD_START_STOP             0x1B
 #define SCSI_CMD_READ_CAPACITY          0x25
 #define SCSI_CMD_READ                   0x28
@@ -102,6 +103,14 @@ static void prep_scsi_cmd(struct usb_cmd_blk_wrapper_t *cbw,
             cbw->flags = 0;
             cbw->cblen = 6;
             CMD_BYTES8(0, 0, 0, 0x02, 0, 0, 0, 0);
+            break;
+
+        case SCSI_CMD_ALLOW_MEDIUM_REMOVAL:
+            /* prevent=0: allow medium removal. */
+            cbw->len = 0;
+            cbw->flags = 0;
+            cbw->cblen = 6;
+            CMD_BYTES8(0, 0, 0, 0, 0, 0, 0, 0);
             break;
 
         case SCSI_CMD_READ_CAPACITY:
@@ -312,6 +321,35 @@ int usb_msd_eject(struct usb_interface_t *iface)
 
     if (!iface || !iface->endpoint_out || !iface->endpoint_in || !iface->usb)
         return -EINVAL;
+
+    /* usb_storage issues the GetMaxLUN class request before the first
+     * CBW; some MSC firmwares refuse bulk commands until they see it. */
+    {
+        uint8_t lun;
+        int ctl = usb_ctrl_in(iface->usb, &lun, 0xA1, 0xFE, 0, 0,
+                              iface->desc.interfacenum, 1);
+        usb_printk("usb-msd: eject GetMaxLUN ret=%d\n", ctl);
+    }
+
+    /* The dongle's internal firmware needs a moment after USB enumeration
+     * before its virtual CD-ROM accepts bulk commands; it NAKs everything
+     * until then, which reads as a transfer timeout. Poll TEST_UNIT_READY
+     * the way usb_storage does, with a bounded overall wait.
+     * ALLOW_MEDIUM_REMOVAL is deliberately skipped: this chip NAKs it
+     * forever. */
+    {
+        uint32_t i;
+        for (i = 0; i < 8; i++) {
+            ret = send_scsi_cmd(iface, SCSI_CMD_TEST_UNIT_READY, 0, 0,
+                                NULL, statbuf);
+            usb_printk("usb-msd: eject TUR ret=%d try=%d\n", ret, i);
+            if (ret == 0)
+                break;
+            tick_delay(300000);
+        }
+    }
+    ret = send_scsi_cmd(iface, SCSI_CMD_INQUIRY, 0, 0, NULL, statbuf);
+    usb_printk("usb-msd: eject INQUIRY ret=%d\n", ret);
 
     usb_printk("usb-msd: eject: START_STOP_UNIT (LoEj)\n");
     tag = iface->cur_tag++;

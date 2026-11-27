@@ -1,5 +1,6 @@
 #include <kernel/aic8800dc_wifi.h>
 #include <kernel/errno.h>
+#include <kernel/hillsonos.h>
 #include <kernel/usb.h>
 #include <usb_log.h>
 #include <string.h>
@@ -24,6 +25,11 @@ static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
 #define AIC8800DC_USB_TYPE_CFG 0x10u
 #define AIC8800DC_USB_TYPE_CFG_CFM 0x11u
 #define AIC8800DC_USB_TYPE_CFG_DATA_CFM 0x12u
+/* Host->FW config frames use type 0x11 on the wire (see upstream
+ * aicwf_set_cmd_tx), and carry a 4-byte dummy word between the USB
+ * header and the lmac_msg header. RX frames have no dummy word. */
+#define AIC8800DC_USB_TYPE_CFG_TX 0x11u
+#define AIC8800DC_USB_HDR_TX_SIZE 8u
 #define AIC8800DC_TASK_DBG 1u
 #define AIC8800DC_DRV_TASK_ID 100u
 #define AIC8800DC_DBG_MEM_READ_REQ (AIC8800DC_TASK_DBG * 1024u)
@@ -51,15 +57,16 @@ int aic8800dc_build_mem_write_frame(uint32_t address, const void *data,
 
     if (!data || !frame || !frame_size || !length || length > 512u)
         return -EINVAL;
-    payload_size = (uint32_t)sizeof(*msg) - sizeof(msg->param) + 8u + length;
+    /* dummy(4) + lmac_msg header(8) + param(8 + length) */
+    payload_size = 12u + 8u + length;
     padded_size = (payload_size + 3u) & ~3u;
     if (frame_capacity < 4u + padded_size)
         return -EINVAL;
     memset(out, 0, 4u + padded_size);
     out[0] = (uint8_t)(payload_size & 0xffu);
     out[1] = (uint8_t)((payload_size >> 8) & 0x0fu);
-    out[2] = AIC8800DC_USB_TYPE_CFG;
-    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    out[2] = AIC8800DC_USB_TYPE_CFG_TX;
+    msg = (struct aic8800dc_lmac_msg *)(out + AIC8800DC_USB_HDR_TX_SIZE);
     msg->id = AIC8800DC_DBG_MEM_BLOCK_WRITE_REQ;
     msg->dest_id = AIC8800DC_TASK_DBG;
     msg->src_id = AIC8800DC_DRV_TASK_ID;
@@ -78,19 +85,19 @@ int aic8800dc_build_start_app_frame(uint32_t boot_address, uint32_t boot_type,
     uint8_t *out = (uint8_t *)frame;
     struct aic8800dc_lmac_msg *msg;
 
-    if (!frame || !frame_size || frame_capacity < 20u)
+    if (!frame || !frame_size || frame_capacity < 24u)
         return -EINVAL;
-    memset(out, 0, 20u);
-    out[0] = 16u;
-    out[2] = AIC8800DC_USB_TYPE_CFG;
-    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    memset(out, 0, 24u);
+    out[0] = 20u;
+    out[2] = AIC8800DC_USB_TYPE_CFG_TX;
+    msg = (struct aic8800dc_lmac_msg *)(out + AIC8800DC_USB_HDR_TX_SIZE);
     msg->id = AIC8800DC_DBG_START_APP_REQ;
     msg->dest_id = AIC8800DC_TASK_DBG;
     msg->src_id = AIC8800DC_DRV_TASK_ID;
     msg->param_len = 8u;
     memcpy(msg->param, &boot_address, sizeof(boot_address));
     memcpy(msg->param + 4u, &boot_type, sizeof(boot_type));
-    *frame_size = 20u;
+    *frame_size = 24u;
     return 0;
 }
 
@@ -101,19 +108,19 @@ int aic8800dc_build_mem_write32_frame(uint32_t address, uint32_t value,
     uint8_t *out = (uint8_t *)frame;
     struct aic8800dc_lmac_msg *msg;
 
-    if (!out || !frame_size || frame_capacity < 20u)
+    if (!out || !frame_size || frame_capacity < 24u)
         return -EINVAL;
-    memset(out, 0, 20u);
-    out[0] = 16u;
-    out[2] = AIC8800DC_USB_TYPE_CFG;
-    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    memset(out, 0, 24u);
+    out[0] = 20u;
+    out[2] = AIC8800DC_USB_TYPE_CFG_TX;
+    msg = (struct aic8800dc_lmac_msg *)(out + AIC8800DC_USB_HDR_TX_SIZE);
     msg->id = AIC8800DC_DBG_MEM_WRITE_REQ;
     msg->dest_id = AIC8800DC_TASK_DBG;
     msg->src_id = AIC8800DC_DRV_TASK_ID;
     msg->param_len = 8u;
     memcpy(msg->param, &address, sizeof(address));
     memcpy(msg->param + 4u, &value, sizeof(value));
-    *frame_size = 20u;
+    *frame_size = 24u;
     return 0;
 }
 
@@ -125,12 +132,12 @@ int aic8800dc_build_mem_mask_write_frame(uint32_t address, uint32_t mask,
     uint8_t *out = (uint8_t *)frame;
     struct aic8800dc_lmac_msg *msg;
 
-    if (!out || !frame_size || frame_capacity < 24u)
+    if (!out || !frame_size || frame_capacity < 28u)
         return -EINVAL;
-    memset(out, 0, 24u);
-    out[0] = 20u;
-    out[2] = AIC8800DC_USB_TYPE_CFG;
-    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    memset(out, 0, 28u);
+    out[0] = 24u;
+    out[2] = AIC8800DC_USB_TYPE_CFG_TX;
+    msg = (struct aic8800dc_lmac_msg *)(out + AIC8800DC_USB_HDR_TX_SIZE);
     msg->id = AIC8800DC_DBG_MEM_MASK_WRITE_REQ;
     msg->dest_id = AIC8800DC_TASK_DBG;
     msg->src_id = AIC8800DC_DRV_TASK_ID;
@@ -138,7 +145,7 @@ int aic8800dc_build_mem_mask_write_frame(uint32_t address, uint32_t mask,
     memcpy(msg->param, &address, sizeof(address));
     memcpy(msg->param + 4u, &mask, sizeof(mask));
     memcpy(msg->param + 8u, &value, sizeof(value));
-    *frame_size = 24u;
+    *frame_size = 28u;
     return 0;
 }
 
@@ -149,18 +156,18 @@ static int aic8800dc_build_mem_read_frame(uint32_t address, void *frame,
     uint8_t *out = (uint8_t *)frame;
     struct aic8800dc_lmac_msg *msg;
 
-    if (!out || !frame_size || frame_capacity < 16u)
+    if (!out || !frame_size || frame_capacity < 20u)
         return -EINVAL;
-    memset(out, 0, 16u);
-    out[0] = 12u;
-    out[2] = AIC8800DC_USB_TYPE_CFG;
-    msg = (struct aic8800dc_lmac_msg *)(out + 4u);
+    memset(out, 0, 20u);
+    out[0] = 16u;
+    out[2] = AIC8800DC_USB_TYPE_CFG_TX;
+    msg = (struct aic8800dc_lmac_msg *)(out + AIC8800DC_USB_HDR_TX_SIZE);
     msg->id = AIC8800DC_DBG_MEM_READ_REQ;
     msg->dest_id = AIC8800DC_TASK_DBG;
     msg->src_id = AIC8800DC_DRV_TASK_ID;
     msg->param_len = 4u;
     memcpy(msg->param, &address, sizeof(address));
-    *frame_size = 16u;
+    *frame_size = 20u;
     return 0;
 }
 
@@ -189,7 +196,9 @@ int aic8800dc_usb_send_config_frame(const void *frame, uint32_t frame_size)
     const uint8_t *in = (const uint8_t *)frame;
     uint32_t payload_size;
 
-    if (!in || frame_size < 4u || in[2] != AIC8800DC_USB_TYPE_CFG)
+    if (!in || frame_size < 4u ||
+        (in[2] != AIC8800DC_USB_TYPE_CFG &&
+         in[2] != AIC8800DC_USB_TYPE_CFG_TX))
         return -EINVAL;
     payload_size = (uint32_t)in[0] |
                    ((uint32_t)(in[1] & 0x0fu) << 8);
@@ -225,17 +234,49 @@ int aic8800dc_parse_debug_confirmation(const void *frame, uint32_t frame_size,
         payload[1] != (uint8_t)(expected_id >> 8))
         return -EINVAL;
     if (((uint32_t)payload[6] | ((uint32_t)payload[7] << 8)) < 4u ||
-        ((uint32_t)payload[6] | ((uint32_t)payload[7] << 8)) > payload_size - 8u)
+        ((uint32_t)payload[6] | ((uint32_t)payload[7] << 8)) > payload_size - 12u)
         return -EINVAL;
-    memcpy(status, payload + 8u, sizeof(*status));
+    /* Skip the 4-byte e2a pattern word (struct ipc_e2a_msg). */
+    memcpy(status, payload + 12u, sizeof(*status));
     return 0;
 }
 
-static int aic8800dc_send_debug_request(const void *frame, uint32_t frame_size,
-                                       uint16_t confirmation_id,
-                                       uint8_t *confirmation,
-                                       uint32_t confirmation_capacity,
-                                       uint32_t *confirmation_size)
+int aic8800dc_build_msg_frame(uint16_t id, uint16_t dest_id, uint16_t src_id,
+                              const void *param, uint32_t param_len,
+                              void *frame, uint32_t frame_capacity,
+                              uint32_t *frame_size)
+{
+    uint8_t *out = (uint8_t *)frame;
+    struct aic8800dc_lmac_msg *msg;
+    uint32_t payload_size, padded_size;
+
+    if (!frame || !frame_size || param_len > 512u || (param_len && !param))
+        return -EINVAL;
+    /* dummy(4) + lmac_msg header(8) + param */
+    payload_size = 12u + param_len;
+    padded_size = (payload_size + 3u) & ~3u;
+    if (frame_capacity < 4u + padded_size)
+        return -EINVAL;
+    memset(out, 0, 4u + padded_size);
+    out[0] = (uint8_t)(payload_size & 0xffu);
+    out[1] = (uint8_t)((payload_size >> 8) & 0x0fu);
+    out[2] = AIC8800DC_USB_TYPE_CFG_TX;
+    msg = (struct aic8800dc_lmac_msg *)(out + AIC8800DC_USB_HDR_TX_SIZE);
+    msg->id = id;
+    msg->dest_id = dest_id;
+    msg->src_id = src_id;
+    msg->param_len = (uint16_t)param_len;
+    if (param_len)
+        memcpy(msg->param, param, param_len);
+    *frame_size = 4u + padded_size;
+    return 0;
+}
+
+int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
+                               uint16_t confirmation_id,
+                               void *confirmation,
+                               uint32_t confirmation_capacity,
+                               uint32_t *confirmation_size)
 {
     uint8_t response[1024];
     const void *payload;
@@ -280,7 +321,9 @@ static int aic8800dc_send_debug_request(const void *frame, uint32_t frame_size,
     {
         const uint8_t *msg = (const uint8_t *)payload;
         uint32_t param_size = (uint32_t)msg[6] | ((uint32_t)msg[7] << 8);
-        if (param_size > payload_size - 8u ||
+        /* e2a messages carry a 4-byte pattern word between the message
+         * header and the parameters (struct ipc_e2a_msg). */
+        if (param_size > payload_size - 12u ||
             param_size > confirmation_capacity)
         {
             usb_printk("aic8800dc: invalid confirmation payload id=0x%04x\n",
@@ -288,10 +331,21 @@ static int aic8800dc_send_debug_request(const void *frame, uint32_t frame_size,
             return -EINVAL;
         }
         if (param_size)
-            memcpy(confirmation, msg + 8u, param_size);
+            memcpy(confirmation, msg + 12u, param_size);
         *confirmation_size = param_size;
     }
     return 0;
+}
+
+static int aic8800dc_send_debug_request(const void *frame, uint32_t frame_size,
+                                       uint16_t confirmation_id,
+                                       uint8_t *confirmation,
+                                       uint32_t confirmation_capacity,
+                                       uint32_t *confirmation_size)
+{
+    return aic8800dc_send_msg_request(frame, frame_size, confirmation_id,
+                                      confirmation, confirmation_capacity,
+                                      confirmation_size);
 }
 
 static int aic8800dc_send_status_request(const void *frame, uint32_t frame_size,
@@ -321,9 +375,10 @@ static int aic8800dc_send_status_request(const void *frame, uint32_t frame_size,
 
 int aic8800dc_mem_read(uint32_t address, uint32_t *value)
 {
-    uint8_t frame[16];
+    uint8_t frame[20];
     uint8_t confirmation[8];
     uint32_t frame_size, confirmation_size, returned_address;
+    uint32_t attempt;
     int ret;
 
     if (!value)
@@ -332,47 +387,91 @@ int aic8800dc_mem_read(uint32_t address, uint32_t *value)
                                          &frame_size);
     if (ret < 0)
         return ret;
+    /* The chip may still be bringing its ROM firmware up when the first
+     * requests arrive; retry with a pause between attempts. */
+    for (attempt = 0; attempt < 8; attempt++) {
+        ret = aic8800dc_send_debug_request(frame, frame_size,
+                                           AIC8800DC_DBG_MEM_READ_REQ + 1u,
+                                           confirmation, sizeof(confirmation),
+                                           &confirmation_size);
+        if (ret < 0 || confirmation_size < 8u) {
+            usb_printk("aic8800dc: mem read 0x%08x attempt %u failed (%d)\n",
+                       address, attempt, ret);
+            tick_delay(500000);
+            continue;
+        }
+        memcpy(&returned_address, confirmation, sizeof(returned_address));
+        if (returned_address != address) {
+            usb_printk("aic8800dc: mem read 0x%08x address mismatch "
+                       "(got 0x%08x)\n", address, returned_address);
+            tick_delay(500000);
+            continue;
+        }
+        memcpy(value, confirmation + 4u, sizeof(*value));
+        return 0;
+    }
+    return -EIO;
+}
+
+int aic8800dc_mem_write32(uint32_t address, uint32_t value)
+{
+    uint8_t frame[24];
+    uint8_t confirmation[8];
+    uint32_t frame_size, confirmation_size, returned_address;
+    int ret;
+
+    if (aic8800dc_build_mem_write32_frame(address, value, frame,
+                                          sizeof(frame), &frame_size) < 0)
+        return -EINVAL;
+    /* The write CFM echoes {memaddr, memdata} rather than a status word;
+     * verify the echoed address like the upstream driver, which ignores
+     * the confirmation content entirely (cfm=NULL). */
     ret = aic8800dc_send_debug_request(frame, frame_size,
-                                       AIC8800DC_DBG_MEM_READ_REQ + 1u,
+                                       AIC8800DC_DBG_MEM_WRITE_REQ + 1u,
                                        confirmation, sizeof(confirmation),
                                        &confirmation_size);
     if (ret < 0 || confirmation_size < 8u)
         return -EIO;
     memcpy(&returned_address, confirmation, sizeof(returned_address));
-    if (returned_address != address)
+    if (returned_address != address) {
+        usb_printk("aic8800dc: mem write 0x%08x echo mismatch "
+                   "(got 0x%08x)\n", address, returned_address);
         return -EIO;
-    memcpy(value, confirmation + 4u, sizeof(*value));
+    }
     return 0;
-}
-
-int aic8800dc_mem_write32(uint32_t address, uint32_t value)
-{
-    uint8_t frame[20];
-    uint32_t frame_size;
-
-    if (aic8800dc_build_mem_write32_frame(address, value, frame,
-                                          sizeof(frame), &frame_size) < 0)
-        return -EINVAL;
-    return aic8800dc_send_status_request(
-        frame, frame_size, AIC8800DC_DBG_MEM_WRITE_REQ + 1u);
 }
 
 int aic8800dc_mem_mask_write(uint32_t address, uint32_t mask, uint32_t value)
 {
-    uint8_t frame[24];
-    uint32_t frame_size;
+    uint8_t frame[28];
+    uint8_t confirmation[8];
+    uint32_t frame_size, confirmation_size, returned_address;
+    int ret;
 
     if (aic8800dc_build_mem_mask_write_frame(address, mask, value, frame,
                                              sizeof(frame), &frame_size) < 0)
         return -EINVAL;
-    return aic8800dc_send_status_request(
-        frame, frame_size, AIC8800DC_DBG_MEM_MASK_WRITE_REQ + 1u);
+    /* The mask-write CFM echoes {memaddr, memdata}; verify the echoed
+     * address only. */
+    ret = aic8800dc_send_debug_request(frame, frame_size,
+                                       AIC8800DC_DBG_MEM_MASK_WRITE_REQ + 1u,
+                                       confirmation, sizeof(confirmation),
+                                       &confirmation_size);
+    if (ret < 0 || confirmation_size < 8u)
+        return -EIO;
+    memcpy(&returned_address, confirmation, sizeof(returned_address));
+    if (returned_address != address) {
+        usb_printk("aic8800dc: mem mask write 0x%08x echo mismatch "
+                   "(got 0x%08x)\n", address, returned_address);
+        return -EIO;
+    }
+    return 0;
 }
 
 int aic8800dc_mem_block_write(uint32_t address, const void *data,
                               uint32_t length)
 {
-    uint8_t frame[532];
+    uint8_t frame[536];
     uint32_t frame_size;
 
     if (!data || !length || length > 512u)
@@ -390,7 +489,7 @@ int aic8800dc_upload_firmware(const char *name)
     void *data;
     uint32_t count, size, i, offset, chunk, frame_size, address;
     int ret;
-    uint8_t frame[532];
+    uint8_t frame[536];
 
     if (aic8800dc_state != AIC8800DC_DETECTED || !name)
         return -ENODEV;
@@ -438,7 +537,7 @@ int aic8800dc_upload_firmware(const char *name)
 
 int aic8800dc_start_firmware(uint32_t boot_address, uint32_t boot_type)
 {
-    uint8_t frame[20];
+    uint8_t frame[24];
     uint32_t frame_size;
 
     if (aic8800dc_state != AIC8800DC_DETECTED)
@@ -550,18 +649,32 @@ int aic8800dc_usb_probe(struct usb_interface_t *iface)
 
 int aic8800dc_usb_bulk_read(void *buffer, uint32_t length)
 {
+    struct usb_endpoint_t *endpoint;
+
     if (aic8800dc_state != AIC8800DC_DETECTED || !aic8800dc_iface)
         return -ENODEV;
-    return aic8800dc_bulk_transfer(aic8800dc_iface->endpoint_in,
-                                   buffer, length, 1);
+    /* Config confirmations arrive on the second bulk IN endpoint
+     * (the upstream "msg pipe"); fall back to the first pair when the
+     * device exposes only one. */
+    endpoint = aic8800dc_iface->endpoint_in2
+                   ? aic8800dc_iface->endpoint_in2
+                   : aic8800dc_iface->endpoint_in;
+    return aic8800dc_bulk_transfer(endpoint, buffer, length, 1);
 }
 
 int aic8800dc_usb_bulk_write(const void *buffer, uint32_t length)
 {
+    struct usb_endpoint_t *endpoint;
+
     if (aic8800dc_state != AIC8800DC_DETECTED || !aic8800dc_iface)
         return -ENODEV;
-    return aic8800dc_bulk_transfer(aic8800dc_iface->endpoint_out,
-                                   (void *)buffer, length, 0);
+    /* The config/debug channel lives on the second bulk OUT endpoint
+     * (the upstream "msg pipe"); fall back to the first pair when the
+     * device exposes only one. */
+    endpoint = aic8800dc_iface->endpoint_out2
+                   ? aic8800dc_iface->endpoint_out2
+                   : aic8800dc_iface->endpoint_out;
+    return aic8800dc_bulk_transfer(endpoint, (void *)buffer, length, 0);
 }
 
 void aic8800dc_usb_remove(struct usb_dev_t *usb)

@@ -14,6 +14,7 @@
 #include <kernel/usb_xhci.h>
 #include <kernel/rtl8188eu_wifi.h>
 #include <kernel/aic8800dc_wifi.h>
+#include <usb_msc.h>
 
 #define XHCI_VERBOSE_TRACE 1
 #include <kernel/ata.h>
@@ -170,6 +171,9 @@ static struct usb_dev_t *xhci_wifi_probe_attempted;
 #define XHCI_ENUM_SLOT_LIMIT 8
 static int g_usb_msc_runtime_enabled = 0;
 static volatile int g_xhci_msc_rescan_requested;
+/* One eject attempt per boot for the AIC8800DC virtual CD-ROM, so a chip
+ * that fails to switch cannot cause an enumeration/eject loop. */
+static int aic8800dc_storage_eject_attempted = 0;
 static struct ata_dev_s *g_xhci_pending_msc_disk;
 static unsigned int g_xhci_msc_mount_attempts;
 
@@ -1795,9 +1799,20 @@ static void xhci_reset_port(volatile struct xhci_dev_t *xhci, uint32_t port)
                      boot_iface = boot_iface->next) {
                     if (boot_iface->desc.class == 0x08 &&
                         boot_iface->desc.subclass == 0x06) {
-                        usb_printk("xhci: closing boot MSC port %d slot %d\n",
-                                   port, slot_id);
-                        kernel_usb_msc_status_line("MSC", "boot port disabled; replug after desktop");
+                        if (usb->vendor == AIC8800DC_USB_VENDOR_ID &&
+                            usb->product == AIC8800DC_USB_STORAGE_PRODUCT_ID &&
+                            !aic8800dc_storage_eject_attempted) {
+                            aic8800dc_storage_eject_attempted = 1;
+                            usb_printk("xhci: AIC8800DC storage mode; "
+                                       "ejecting (sync path)\n");
+                            kernel_usb_msc_status_line("MSC", "AIC8800DC storage mode - ejecting");
+                            usb_msd_eject(boot_iface);
+                            xhci_request_msc_port_rescan();
+                        } else {
+                            usb_printk("xhci: closing boot MSC port %d slot %d\n",
+                                       port, slot_id);
+                            kernel_usb_msc_status_line("MSC", "boot port disabled; replug after desktop");
+                        }
                         xhci_disable_slot(xhci, slot_id);
                         portsc = mmio_read32(reg);
                         mmio_write32(reg, portsc | XHCI_PORT_PED);
@@ -2893,6 +2908,9 @@ static int xhci_parse_config_async(volatile struct xhci_dev_t *xhci)
                          !iface->endpoint_in)
                     iface->endpoint_in = ep;
                 else if (ep->type == USB_ENDPOINT_BULK &&
+                         ep->direction == USB_ENDPOINT_IN)
+                    iface->endpoint_in2 = ep;
+                else if (ep->type == USB_ENDPOINT_BULK &&
                          ep->direction == USB_ENDPOINT_OUT &&
                          !iface->endpoint_out)
                     iface->endpoint_out = ep;
@@ -2939,9 +2957,12 @@ static int xhci_submit_configure_ep_async(volatile struct xhci_dev_t *xhci,
 
     if (xhci_alloc_transfer_ring(xhci, slot, dci) < 0)
         return -ENOMEM;
-    ctx = dma_alloc_coherent((dci + 2) * xhci->context_size, &ctx_phys);
+    /* Input Control + Slot + EP0..EPdci = dci + 3 contexts. */
+    ctx = dma_alloc_coherent((dci + 3) * xhci->context_size, &ctx_phys);
     if (!ctx) return -ENOMEM;
-    A_memset(ctx, 0, (dci + 2) * xhci->context_size);
+    A_memset(ctx, 0, (dci + 3) * xhci->context_size);
+    /* Add flags in dword 1, matching the working Address Device builder
+     * convention on this machine. */
     ctx[1] = (1 << 0) | (1 << dci);
     {
         uint32_t *out = (uint32_t *)xhci->slots[slot].dev_ctx;
@@ -3565,13 +3586,17 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
             xhci->init_port_cursor++;
             return;
         }
-        xhci->init_endpoint = xhci->init_usb->endpoints->next;
-        xhci->init_port_phase = 18;
+        /* SET_CONFIGURATION first: for USB2 devices the xHC enables the
+         * endpoints only after the device accepts the configuration
+         * request, so the Configure Endpoint loop must run after
+         * SET_CONFIGURATION completes (phase 21 -> 18/19), not before. */
+        xhci->init_port_phase_after_eps = 20;
+        xhci->init_port_phase = 20;
         return;
 
     case 18: /* Submit Configure Endpoint for one endpoint. */
         if (!xhci->init_endpoint) {
-            xhci->init_port_phase = 20;
+            xhci->init_port_phase = xhci->init_port_phase_after_eps;
             return;
         }
         if (xhci_submit_configure_ep_async(xhci, xhci->init_endpoint) < 0) {
@@ -3664,9 +3689,13 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
             return;
         }
         xhci->init_usb->cur_config = xhci->init_config_value;
-        xhci->init_port_phase = 22;
         usb_printk("xhci: async SET_CONFIGURATION(%d) complete\n",
                    xhci->init_config_value);
+        /* Configure the interface endpoints now that the device is in the
+         * Configured state, then proceed to the class setup phase. */
+        xhci->init_endpoint = xhci->init_usb->endpoints->next;
+        xhci->init_port_phase_after_eps = 22;
+        xhci->init_port_phase = 18;
         return;
     }
 
@@ -3691,6 +3720,48 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
             if (!xhci->init_hid_report_len)
                 xhci->init_hid_report_len = 64;
             xhci->init_port_phase = 31;
+            return;
+        }
+        if (xhci->init_usb->vendor == AIC8800DC_USB_VENDOR_ID &&
+            xhci->init_usb->product == AIC8800DC_USB_STORAGE_PRODUCT_ID &&
+            !aic8800dc_storage_eject_attempted) {
+            /* AIC8800DC in its virtual CD-ROM mode. Eject the medium
+             * (START_STOP_UNIT, same as the upstream udev eject rule) so
+             * the chip re-enumerates as the WLAN device; the port CSC
+             * handler then re-enumerates it as 0x88dc and the deferred
+             * Wi-Fi probe runs the firmware boot sequence.
+             *
+             * The eject runs on the synchronous bulk path (the same one
+             * the Wi-Fi firmware uploads use); the storage firmware
+             * stalls commands issued immediately after configuration, so
+             * give it a moment first. */
+            if (!xhci->init_iface->endpoint_in ||
+                !xhci->init_iface->endpoint_out) {
+                usb_printk("xhci: AIC8800DC storage mode missing bulk "
+                           "endpoints\n");
+                if (xhci_cleanup_init_device(xhci) < 0)
+                    return;
+                xhci->init_port_phase = 0;
+                xhci->init_port_cursor++;
+                return;
+            }
+            aic8800dc_storage_eject_attempted = 1;
+            usb_printk("xhci: AIC8800DC storage mode; ejecting to switch "
+                       "to WLAN\n");
+            kernel_usb_msc_status_line("MSC", "AIC8800DC storage mode - ejecting");
+            tick_delay(500000);
+            {
+                int eject_ret = usb_msd_eject(xhci->init_iface);
+                if (eject_ret < 0)
+                    usb_printk("xhci: AIC8800DC eject failed (%d)\n",
+                               eject_ret);
+                else
+                    xhci_request_msc_port_rescan();
+            }
+            if (xhci_cleanup_init_device(xhci) < 0)
+                return;
+            xhci->init_port_phase = 0;
+            xhci->init_port_cursor++;
             return;
         }
         if (!g_usb_msc_runtime_enabled) {
@@ -4036,6 +4107,7 @@ static void xhci_schedule_port_enum(volatile struct xhci_dev_t *xhci,
 
     xhci->init_port_cursor = port;
     xhci->init_port_phase = 0;
+    xhci->init_port_phase_after_eps = 20;
     xhci->init_port_wait = 0;
     xhci->init_cmd_wait = 0;
     xhci->flags &= ~XHCI_FLAG_PORTSENABLED;
@@ -4152,14 +4224,16 @@ static int xhci_configure_ep_do(volatile struct xhci_dev_t *xhci,
     uint32_t *ctx;
     struct xhci_trb_t cmd;
 
-    int ctx_bytes = (dci + 2) * xhci->context_size;
+    /* Input Control + Slot + EP0..EPdci = dci + 3 contexts. */
+    int ctx_bytes = (dci + 3) * xhci->context_size;
     uint32_t ctx_phys;
     void *ctx_virt = dma_alloc_coherent(ctx_bytes, &ctx_phys);
     if (!ctx_virt) return -ENOMEM;
     A_memset(ctx_virt, 0, ctx_bytes);
     ctx = (uint32_t *)ctx_virt;
 
-    /* Input Control */
+    /* Input Control: this machine accepts Add flags in dword 1 (same
+     * convention as the working Address Device builder); dword 0 = 0. */
     ctx[0] = 0;
     ctx[1] = (1 << 0) | (1 << dci);
 
@@ -4384,6 +4458,22 @@ static void xhci_schedule_transfer(struct usb_transfer_t *transfer)
     }
 
     xhci_mmio_barrier();
+    if (transfer->type == USB_TRANSFER_BULK) {
+        uint32_t *out = (uint32_t *)xhci->slots[slot_id].dev_ctx;
+        uint32_t *epc = xhci_output_ep_ctx(xhci, out, ep_id);
+        struct xhci_ring_t *ring =
+            &xhci->slots[slot_id].ep_rings[ep_id];
+        uint32_t idx = ring->enqueue ? ring->enqueue - 1 : ring->size - 2;
+        usb_printk("xhci: bulk post-db slot=%d ep=%d db=%x "
+                   "epctx=%x,%x,%x,%x,%x ring=%x enq=%d ccs=%d "
+                   "trb=%x,%x,%x\n",
+                   slot_id, ep_id, db_val,
+                   epc[0], epc[1], epc[2], epc[3], epc[4],
+                   (uint32_t)ring->phys, ring->enqueue, ring->ccs,
+                   (uint32_t)ring->ring[idx].param,
+                   ring->ring[idx].status,
+                   ring->ring[idx].control);
+    }
     if (transfer->type == USB_TRANSFER_INTERRUPT) {
         struct xhci_ring_t *ring =
             &xhci->slots[slot_id].ep_rings[ep_id];
@@ -4527,7 +4617,11 @@ static void xhci_wait_transfer(struct usb_transfer_t *transfer)
                         xhci->slots[transfer->dev->num].ep_rings[my_ep].enqueue;
                     if (transfer->type == USB_TRANSFER_BULK &&
                         transfer->trans_head) {
-                        uint32_t requested = transfer->trans_head->len;
+                        /* The TD may span several transactions (one per
+                         * MPS chunk); account for the whole TD, not just
+                         * the first transaction. */
+                        uint32_t requested =
+                            xhci_transfer_requested_length(transfer);
                         uint32_t actual = residual <= requested
                             ? requested - residual : 0;
                         transfer->actual_length = (uint16_t)actual;
@@ -4592,6 +4686,9 @@ static void xhci_wait_transfer(struct usb_transfer_t *transfer)
                 }
                 xhci_error_regs("xhci transfer failed", "cc=%x ep=%x remain=%x",
                                 (uint32_t)cc, (uint32_t)ep_id, residual);
+                usb_printk("xhci: transfer failed cc=%d ep=%d slot=%d "
+                           "remain=%d\n",
+                           (int)cc, (int)ep_id, (int)event_slot, (int)residual);
                 xhci_status_regs("xhci transfer event", "ptr=%x expect=%x slot=%x",
                                 (uint32_t)event.param,
                                 transfer->trans_tail

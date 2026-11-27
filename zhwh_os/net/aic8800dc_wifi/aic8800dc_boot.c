@@ -650,6 +650,11 @@ int aic8800dc_boot_sequence(void)
 
     usb_printk("aic8800dc: boot sequence start\n");
 
+    /* The chip re-enumerated as 88dc moments ago and its ROM firmware
+     * needs time before it answers debug requests; the first bulk
+     * request would otherwise NAK forever. */
+    tick_delay(2000000);
+
     aic8800dc_usb_config();
 
     ret = aic8800dc_system_config();
@@ -669,7 +674,17 @@ int aic8800dc_boot_sequence(void)
             return ret;
     }
 
-    return aic8800dc_start_from_bootrom();
+    ret = aic8800dc_start_from_bootrom();
+    if (ret < 0)
+        return ret;
+
+    /* The firmware is running; finish the post-boot init over the MM
+     * task (rwnx_cfg80211_init equivalent). Failures are reported here
+     * but do not undo the successful boot. */
+    ret = aic8800dc_post_boot_handshake();
+    if (ret < 0)
+        usb_printk("aic8800dc: post-boot handshake failed (%d)\n", ret);
+    return 0;
 }
 
 int aic8800dc_chip_ids(uint8_t *id, uint8_t *sub_id, uint8_t *mcu_id)

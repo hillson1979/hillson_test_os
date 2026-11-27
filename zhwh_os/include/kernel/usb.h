@@ -90,7 +90,7 @@ static inline int ksprintf(char *buf, int sz, const char *fmt, ...) {
     int ret;
     va_list ap;
     va_start(ap, fmt);
-    /* Simple stub â€?just write a null terminator */
+    /* Simple stub ï¿½?just write a null terminator */
     *buf = '\0';
     va_end(ap);
     return 0;
@@ -282,6 +282,7 @@ struct usb_interface_t {
     struct usb_dev_t *usb;
     struct usb_endpoint_t *endpoint_in;
     struct usb_endpoint_t *endpoint_out;
+    struct usb_endpoint_t *endpoint_in2;  /* Second bulk IN (AIC msg pipe) */
     struct usb_endpoint_t *endpoint_out2;
     struct usb_endpoint_t *endpoint_interrupt;
     uint32_t cur_tag;
@@ -339,7 +340,7 @@ struct usb_dev_t {
 };
 
 /*
- * HC controller types â€?each HCI driver defines its own dev struct.
+ * HC controller types ï¿½?each HCI driver defines its own dev struct.
  * These are declared in usb_uhci.h, usb_ehci.h, usb_ohci.h.
  */
 

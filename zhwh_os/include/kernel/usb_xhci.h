@@ -484,6 +484,9 @@ struct xhci_dev_t {
         uint8_t address;
     } captured_devices[32];
     uint8_t             init_port_phase;
+    uint8_t             init_port_phase_after_eps; /* where the Configure
+                                                      Endpoint loop goes
+                                                      when the list ends */
     uint8_t             init_port_speed;
     uint8_t             init_port_reset_retries;
     uint16_t            init_port_wait;
