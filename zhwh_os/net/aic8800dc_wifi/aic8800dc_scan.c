@@ -112,6 +112,7 @@ static struct aic8800dc_scan_result
 static uint32_t aic8800dc_scan_result_count;
 static int aic8800dc_scan_vif_up;
 static uint8_t aic8800dc_sta_vif;
+static uint8_t aic8800dc_ap_sta = 0xffu;
 static int aic8800dc_link_state = 2;
 static net_device_t aic8800dc_netdev;
 static int aic8800dc_netdev_registered;
@@ -120,6 +121,7 @@ static uint8_t aic8800dc_net_rx[16384];
 static uint8_t aic8800dc_eth_rx[ETH_MAX_FRAME];
 static int aic8800dc_rx_busy;
 static int aic8800dc_rx_started;
+static uint32_t aic8800dc_rx_completions;
 static uint32_t aic8800dc_dhcp_xid;
 static uint8_t aic8800dc_dhcp_frame[ETH_MAX_FRAME];
 static uint8_t aic8800dc_dhcp_reply[600];
@@ -167,7 +169,10 @@ static uint32_t aic8800dc_dhcp_build(uint8_t type, uint32_t requested,
     bp[240 + opt++] = 55; bp[240 + opt++] = 3;
     bp[240 + opt++] = 1; bp[240 + opt++] = 3; bp[240 + opt++] = 6;
     bp[240 + opt++] = 255;
-    blen = 240 + opt; iplen = IP_HDR_LEN + UDP_HDR_LEN + blen;
+    /* RFC 2131: pad the BOOTP message to at least 300 octets. */
+    blen = 240 + opt;
+    if (blen < 300u) blen = 300u;
+    iplen = IP_HDR_LEN + UDP_HDR_LEN + blen;
     ip[0] = 0x45; ip[2] = (uint8_t)(iplen >> 8); ip[3] = (uint8_t)iplen;
     ip[8] = IP_TTL; ip[9] = IPPROTO_UDP;
     aic8800dc_put_be32(ip + 16, 0xffffffffu);
@@ -197,7 +202,8 @@ static int aic8800dc_dhcp_option(const uint8_t *p, uint32_t n,
                 out[0] = p[pos];
                 return 0;
             }
-            if (len != 4) return -EINVAL;
+            /* Router option may contain several IPv4 addresses. */
+            if (len < 4 || (want != 3u && len != 4)) return -EINVAL;
             memcpy(out, p + pos, 4);
             return 0;
         }
@@ -210,10 +216,10 @@ static int aic8800dc_dhcp_wait(uint8_t wanted, uint32_t *yiaddr,
                                 uint32_t *server, uint32_t *mask,
                                 uint32_t *router)
 {
-    uint32_t poll;
+    uint32_t poll, start = ticks;
     int port, n;
     uint8_t msg = 0, opt[4];
-    for (poll = 0; poll < 1200; poll++) {
+    for (poll = 0; (uint32_t)(ticks - start) < 4u * PIT_FREQUENCY; poll++) {
         usb_poll_interrupts();
         aic8800dc_wifi_poll();
         n = (poll % 100u) == 0 ?
@@ -221,8 +227,17 @@ static int aic8800dc_dhcp_wait(uint8_t wanted, uint32_t *yiaddr,
                                   sizeof(aic8800dc_dhcp_reply), &port) : -1;
         if (n >= 240 && port == 67 && aic8800dc_dhcp_reply[0] == 2 &&
             aic8800dc_get_be32(aic8800dc_dhcp_reply + 4) == aic8800dc_dhcp_xid &&
+            aic8800dc_dhcp_reply[1] == 1 &&
+            aic8800dc_dhcp_reply[2] == ETH_ALEN &&
+            !memcmp(aic8800dc_dhcp_reply + 28,
+                    aic8800dc_netdev.mac_addr, ETH_ALEN) &&
             !aic8800dc_dhcp_option(aic8800dc_dhcp_reply, (uint32_t)n,
-                                   53, &msg) && msg == wanted) {
+                                   53, &msg)) {
+            if (msg == 6u) {
+                usb_printk("aic8800dc: DHCP NAK received\n");
+                return -EIO;
+            }
+            if (msg != wanted) continue;
             *yiaddr = aic8800dc_get_be32(aic8800dc_dhcp_reply + 16);
             if (!aic8800dc_dhcp_option(aic8800dc_dhcp_reply, (uint32_t)n,
                                        54, opt)) *server = aic8800dc_get_be32(opt);
@@ -230,6 +245,8 @@ static int aic8800dc_dhcp_wait(uint8_t wanted, uint32_t *yiaddr,
                                        1, opt)) *mask = aic8800dc_get_be32(opt);
             if (!aic8800dc_dhcp_option(aic8800dc_dhcp_reply, (uint32_t)n,
                                        3, opt)) *router = aic8800dc_get_be32(opt);
+            usb_printk("aic8800dc: DHCP %s received\n",
+                       wanted == 2u ? "OFFER" : "ACK");
             return 0;
         }
         tick_delay(5000);
@@ -240,21 +257,42 @@ static int aic8800dc_dhcp_wait(uint8_t wanted, uint32_t *yiaddr,
 static int aic8800dc_dhcp_configure(void)
 {
     uint32_t ip = 0, server = 0, mask = 0, router = 0, n;
-    int ret;
+    int ret, attempt;
     if (!aic8800dc_netdev_registered) return -ENODEV;
+    aic8800dc_rx_completions = 0;
     aic8800dc_dhcp_xid = ticks ^ 0xa1c880dcu;
     net_set_ipaddr(0); net_bind_udp_port(68);
     aic8800dc_netdev.ip_addr = 0;
-    n = aic8800dc_dhcp_build(1, 0, 0);
-    if (aic8800dc_net_send(&aic8800dc_netdev, aic8800dc_dhcp_frame, n) < 0)
-        return -EIO;
-    ret = aic8800dc_dhcp_wait(2, &ip, &server, &mask, &router);
-    if (ret < 0 || !ip || !server) return ret < 0 ? ret : -EIO;
-    n = aic8800dc_dhcp_build(3, ip, server);
-    if (aic8800dc_net_send(&aic8800dc_netdev, aic8800dc_dhcp_frame, n) < 0)
-        return -EIO;
-    ret = aic8800dc_dhcp_wait(5, &ip, &server, &mask, &router);
-    if (ret < 0 || !ip || !mask || !router) return ret < 0 ? ret : -EIO;
+    /* Arm RX before the first request so an immediate OFFER is not lost. */
+    aic8800dc_wifi_poll();
+    ret = -ETIMEDOUT;
+    for (attempt = 1; attempt <= 3; attempt++) {
+        n = aic8800dc_dhcp_build(1, 0, 0);
+        usb_printk("aic8800dc: DHCP DISCOVER attempt=%d ap=%u bytes=%u\n",
+                   attempt, aic8800dc_ap_sta, n);
+        if (aic8800dc_net_send(&aic8800dc_netdev, aic8800dc_dhcp_frame, n) < 0)
+            return -EIO;
+        ret = aic8800dc_dhcp_wait(2, &ip, &server, &mask, &router);
+        if (ret != -ETIMEDOUT) break;
+    }
+    if (ret < 0 || !ip || !server) {
+        usb_printk("aic8800dc: DHCP OFFER failed ret=%d rx_completions=%u\n",
+                   ret, aic8800dc_rx_completions);
+        return ret < 0 ? ret : -EIO;
+    }
+    for (attempt = 1; attempt <= 3; attempt++) {
+        n = aic8800dc_dhcp_build(3, ip, server);
+        usb_printk("aic8800dc: DHCP REQUEST attempt=%d\n", attempt);
+        if (aic8800dc_net_send(&aic8800dc_netdev, aic8800dc_dhcp_frame, n) < 0)
+            return -EIO;
+        ret = aic8800dc_dhcp_wait(5, &ip, &server, &mask, &router);
+        if (ret != -ETIMEDOUT) break;
+    }
+    if (ret < 0 || !ip || !mask) {
+        usb_printk("aic8800dc: DHCP ACK failed ret=%d rx_completions=%u\n",
+                   ret, aic8800dc_rx_completions);
+        return ret < 0 ? ret : -EIO;
+    }
     net_set_ipaddr(ip); net_set_netmask(mask); net_set_gateway(router);
     aic8800dc_netdev.ip_addr = ip;
     usb_printk("aic8800dc: DHCP configured %u.%u.%u.%u\n",
@@ -265,7 +303,7 @@ static int aic8800dc_dhcp_configure(void)
 static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
                               uint32_t length)
 {
-    uint32_t transfer_len;
+    uint32_t transfer_len, payload_len;
     int ret;
 
     if (dev != &aic8800dc_netdev || !data ||
@@ -274,13 +312,16 @@ static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
     if (aic8800dc_link_state != 8)
         return -ENODEV;
 
-    transfer_len = (32u + length + 3u) & ~3u;
+    /* Full-MAC hostdesc carries DA/SA/EtherType separately, as upstream
+     * rwnx_start_xmit() does after skb_pull(ETH_HLEN). */
+    payload_len = length - ETH_HDR_LEN;
+    transfer_len = (32u + payload_len + 3u) & ~3u;
     memset(aic8800dc_net_tx, 0, transfer_len);
     aic8800dc_net_tx[0] = (uint8_t)transfer_len;
     aic8800dc_net_tx[1] = (uint8_t)(transfer_len >> 8);
     aic8800dc_net_tx[2] = 1u;
-    aic8800dc_net_tx[4] = (uint8_t)length;
-    aic8800dc_net_tx[5] = (uint8_t)(length >> 8);
+    aic8800dc_net_tx[4] = (uint8_t)payload_len;
+    aic8800dc_net_tx[5] = (uint8_t)(payload_len >> 8);
     memcpy(aic8800dc_net_tx + 12u, data, 6u);
     memcpy(aic8800dc_net_tx + 18u, data + 6u, 6u);
     aic8800dc_net_tx[24] = data[12];
@@ -288,8 +329,8 @@ static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
     aic8800dc_net_tx[26] = 1u;
     aic8800dc_net_tx[27] = 0xffu;
     aic8800dc_net_tx[28] = aic8800dc_sta_vif;
-    aic8800dc_net_tx[29] = 0xffu;
-    memcpy(aic8800dc_net_tx + 32u, data, length);
+    aic8800dc_net_tx[29] = aic8800dc_ap_sta;
+    memcpy(aic8800dc_net_tx + 32u, data + ETH_HDR_LEN, payload_len);
     ret = aic8800dc_usb_data_write(aic8800dc_net_tx, transfer_len);
     if (ret == (int)transfer_len)
         return (int)length;
@@ -387,6 +428,13 @@ void aic8800dc_wifi_poll(void)
         return;
     }
     aic8800dc_rx_started = 0;
+    if (n < 0)
+        usb_printk("aic8800dc: data RX failed ret=%d\n", n);
+    else if (++aic8800dc_rx_completions <= 8u)
+        usb_printk("aic8800dc: data RX bytes=%d first_len=%u type=%u\n",
+                   n, (uint32_t)aic8800dc_net_rx[0] |
+                   ((uint32_t)aic8800dc_net_rx[1] << 8),
+                   aic8800dc_net_rx[2]);
     if (n > 3) {
         while (off + 4u <= (uint32_t)n) {
             plen = (uint32_t)aic8800dc_net_rx[off] |
@@ -403,6 +451,10 @@ void aic8800dc_wifi_poll(void)
             off += step;
         }
     }
+    /* Keep a receive queued while the caller handles DHCP or other work. */
+    ret = aic8800dc_usb_data_read_start(aic8800dc_net_rx,
+                                       sizeof(aic8800dc_net_rx));
+    if (!ret) aic8800dc_rx_started = 1;
     aic8800dc_rx_busy = 0;
 }
 
@@ -793,6 +845,7 @@ void aic8800dc_connection_reset(void)
     aic8800dc_usb_events_clear();
     aic8800dc_scan_vif_up = 0;
     aic8800dc_sta_vif = 0;
+    aic8800dc_ap_sta = 0xffu;
     aic8800dc_scan_result_count = 0;
     aic8800dc_link_state = 2;
     aic8800dc_wpa2_clear();
@@ -960,6 +1013,7 @@ static int aic8800dc_connect_impl(const char *ssid, const char *password)
                 aic8800dc_wpa2_clear();
                 return -EIO;
             }
+            aic8800dc_ap_sta = param[10];
             if (req.ie_len) {
                 aic8800dc_link_state = 7;
                 ret = aic8800dc_wpa2_handshake(req.vif_idx, param[10]);

@@ -218,6 +218,8 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  net.regs      - dump NIC registers\n");
         appendOutput("  USB logs auto-send via UDP broadcast :9999 (netdebug)\n");
         appendOutput("  ping <ip>     - ping IP address\n");
+        appendOutput("  udp_send <ip> <port> <message> - send UDP via wlan1 (max 1472 bytes)\n");
+        appendOutput("  net.use <device|auto> - select device for ping and net.send\n");
         appendOutput("  wifi scan | wifi status | wifi disconnect\n");
         appendOutput("  wifi connect <ssid> <password> (quote SSID with spaces)\n");
         appendOutput("  wifi connectlog <ssid> <password> - connect and page full USB log\n");
@@ -431,6 +433,57 @@ void QTerminal::runBuiltin(const char *cmd) {
         }
         return;
     }
+    if (cmd[0]=='u' && cmd[1]=='d' && cmd[2]=='p' && cmd[3]=='_' &&
+        cmd[4]=='s' && cmd[5]=='e' && cmd[6]=='n' && cmd[7]=='d' &&
+        (cmd[8]==0 || cmd[8]==' ')) {
+        const char *a = cmd + 8;
+        char ip[16]; int count=0, port=0, digits=0;
+        while (*a==' ') a++;
+        /* Validate exactly four decimal IPv4 octets before the syscall. */
+        for (int part=0; part<4; part++) {
+            int value=0, n=0;
+            while (*a>='0' && *a<='9' && n<3) {
+                value=value*10+(*a-'0'); ip[count++]=*a++; n++;
+            }
+            if (!n || value>255 || (part<3 ? *a!='.' : *a!=' ')) {
+                appendOutput("Usage: udp_send <IPv4> <port 1..65535> <message>\n");
+                return;
+            }
+            if (part<3) ip[count++]=*a++;
+        }
+        ip[count]=0;
+        while (*a==' ') a++;
+        while (*a>='0' && *a<='9' && digits<5) {
+            port=port*10+(*a++-'0'); digits++;
+        }
+        if (!digits || port<1 || port>65535 || *a!=' ') {
+            appendOutput("Usage: udp_send <IPv4> <port 1..65535> <message>\n");
+            return;
+        }
+        while (*a==' ') a++;
+        int len=0; while (a[len] && len<=1472) len++;
+        if (!len || len>1472) {
+            appendOutput("UDP message must contain 1..1472 bytes.\n");
+            return;
+        }
+        /* Keep wlan1 selected for subsequent ping/net.send diagnostics. */
+        int r=net_set_device("wlan1");
+        if (r>=0) r=net_send_udp(ip,port,a,len);
+        char value[16], reverse[12]; int n=0, p=0;
+        unsigned int v=(unsigned int)(r<0 ? -r : len);
+        do { reverse[n++]='0'+v%10; v/=10; } while(v);
+        if (r<0) value[p++]='-';
+        while(n) value[p++]=reverse[--n]; value[p]=0;
+        if (r<0) {
+            appendOutput("UDP send failed via wlan1, error=");
+            appendOutput(value); appendOutput(". Check Wi-Fi connection and ARP.\n");
+        } else {
+            appendOutput("UDP submitted via wlan1 to "); appendOutput(ip);
+            appendOutput(", payload bytes="); appendOutput(value);
+            appendOutput(". Confirm delivery on the server.\n");
+        }
+        return;
+    }
     if (cmd[0]=='p' && cmd[1]=='i' && cmd[2]=='n' && cmd[3]=='g') {
         const char *a = cmd + 4;
         while (*a == ' ') a++;
@@ -439,6 +492,18 @@ void QTerminal::runBuiltin(const char *cmd) {
         return;
     }
     if (cmd[0]=='n' && cmd[1]=='e' && cmd[2]=='t' && cmd[3]=='.') {
+        if (cmd[4]=='u' && cmd[5]=='s' && cmd[6]=='e' &&
+            (cmd[7]==0 || cmd[7]==' ')) {
+            const char *a=cmd+7; while(*a==' ') a++;
+            char name[16]; int n=0;
+            while(a[n] && a[n]!=' ' && n<15) { name[n]=a[n]; n++; }
+            name[n]=0;
+            const char *tail=a+n; while(*tail==' ') tail++;
+            if (!n || *tail) { appendOutput("Usage: net.use <device|auto>\n"); return; }
+            if (net_set_device(name)<0) appendOutput("Device selection failed.\n");
+            else { appendOutput("Selected network device: "); appendOutput(name); appendOutput("\n"); }
+            return;
+        }
         if (cmd[4]=='i' && cmd[5]=='n' && cmd[6]=='i' && cmd[7]=='t') {
             const char *a = cmd + 8;
             while (*a == ' ') a++;

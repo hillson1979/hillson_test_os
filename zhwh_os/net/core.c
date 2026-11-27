@@ -7,6 +7,8 @@
 #include "../include/printf.h"
 #include "../include/string.h"
 #include "../include/kmalloc.h"
+#include <kernel/aic8800dc_wifi.h>
+#include <kernel/usb.h>
 
 extern void vga_setcolor(uint8_t fg, uint8_t bg);
 #define SET_COLOR_RED()     vga_setcolor(4, 0)   // 红字黑底
@@ -499,6 +501,10 @@ int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
             // 等待一段时间（约 100ms）
             for (volatile int i = 0; i < 10000000; i++) {
                 asm volatile("nop");
+                if (!(i % 100000) && !strcmp(dev->name, "wlan1")) {
+                    usb_poll_interrupts();
+                    aic8800dc_wifi_poll();
+                }
             }
 
             // 检查 ARP 表（中断处理程序会更新）

@@ -131,9 +131,34 @@ aligned USB RX stream, and delivers Ethernet MSDUs (or converts uploaded
 full-MAC host descriptor and sent on the data OUT endpoint. DHCP Discover,
 Offer, Request and ACK handling configures the local address, netmask and
 gateway; the bounded wait continues polling USB RX while DHCP is active.
-These paths are implemented but still require compilation and on-device
-validation. Background disconnect indications and periodic GTK rekey are not
+On-device USB_AI.LOG testing has confirmed WPA2 association and DHCP
+Discover/Offer/Request/ACK, with address 192.168.0.100 assigned in that test.
+General LAN/Internet traffic still requires on-device validation.
+Background disconnect indications and periodic GTK rekey are not
 serviced yet, so status is the last observed link state.
+
+Desktop terminal traffic checks (rebuild both kernel and desktop):
+
+```text
+udp_send 192.168.0.101 9999 ok
+net.use wlan1
+ping 192.168.0.101
+ping 1.1.1.1
+```
+
+`udp_send` selects `wlan1`, accepts an IPv4 destination, port 1..65535 and
+1..1472 message bytes, and keeps that interface selected for later commands.
+The rest of the command line is sent as the message, including internal spaces,
+without an added newline. Its success message means the local send returned
+success; confirm `ok` at the UDP server to establish delivery. `net.use auto`
+restores automatic interface selection. Existing `net.send` also uses the
+selected interface. AIC receive polling runs during IP output's ARP wait so
+target/gateway MAC resolution can complete before sending the IP packet.
+Ping replies currently appear as `[net] Ping reply received` in the kernel
+log. Test the actual DHCP gateway before an Internet IP; failure to receive
+ICMP alone does not establish that all Internet traffic is blocked. These
+commands do not test DNS or HTTP/TCP, and a LAN UDP success is not an Internet
+connectivity test.
 
 Hardware bring-up notes (all discovered during on-machine testing):
 - The chip's virtual CD-ROM (5721) refuses bulk commands until it sees the
