@@ -2,6 +2,7 @@
 #include <kernel/errno.h>
 #include <kernel/hillsonos.h>
 #include <kernel/usb.h>
+#include <kernel/usb_xhci.h>
 #include <usb_log.h>
 #include <string.h>
 
@@ -9,6 +10,8 @@ static struct usb_dev_t *aic8800dc_usb;
 static struct usb_interface_t *aic8800dc_iface;
 static enum aic8800dc_state aic8800dc_state = AIC8800DC_ABSENT;
 static int aic8800dc_boot_complete;
+static struct usb_transfer_t aic8800dc_data_rx_transfer;
+static int aic8800dc_data_rx_armed;
 
 static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
     { "fmacfw_patch_8800dc.bin",          AIC8800DC_ROM_FMAC_PATCH_ADDR },
@@ -275,6 +278,29 @@ int aic8800dc_build_msg_frame(uint16_t id, uint16_t dest_id, uint16_t src_id,
     return 0;
 }
 
+/* Preserve connection indications arriving before their command CFM. */
+static uint8_t connection_events[4][1024];
+static uint16_t connection_event_sizes[4];
+static uint32_t connection_event_head, connection_event_count;
+
+void aic8800dc_usb_events_clear(void)
+{
+    connection_event_head = connection_event_count = 0;
+}
+
+int aic8800dc_usb_event_read(void *buffer, uint32_t length)
+{
+    uint32_t size;
+    if (!connection_event_count)
+        return aic8800dc_usb_bulk_read(buffer, length);
+    size = connection_event_sizes[connection_event_head];
+    if (size > length) return -EINVAL;
+    memcpy(buffer, connection_events[connection_event_head], size);
+    connection_event_head = (connection_event_head + 1u) % 4u;
+    connection_event_count--;
+    return (int)size;
+}
+
 int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
                                uint16_t confirmation_id,
                                void *confirmation,
@@ -285,6 +311,7 @@ int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
     const void *payload;
     uint32_t payload_size;
     uint16_t response_capacity;
+    uint32_t unrelated = 0;
     int ret;
 
     ret = aic8800dc_usb_send_config_frame(frame, frame_size);
@@ -296,6 +323,7 @@ int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
     response_capacity = aic8800dc_iface->endpoint_in->mps;
     if (!response_capacity || response_capacity > sizeof(response))
         return -EINVAL;
+read_confirmation:
     ret = aic8800dc_usb_bulk_read(response, response_capacity);
     if (ret < 0) {
         usb_printk("aic8800dc: bulk IN confirmation id=0x%04x failed (%d)\n",
@@ -313,12 +341,30 @@ int aic8800dc_send_msg_request(const void *frame, uint32_t frame_size,
                    confirmation_id, ret);
         return -EIO;
     }
-    if (payload_size < 12u ||
-        ((const uint8_t *)payload)[0] != (uint8_t)confirmation_id ||
+    if (payload_size < 12u)
+        return -EIO;
+    if (((const uint8_t *)payload)[0] != (uint8_t)confirmation_id ||
         ((const uint8_t *)payload)[1] != (uint8_t)(confirmation_id >> 8))
     {
-        usb_printk("aic8800dc: confirmation mismatch expected=0x%04x len=%d\n",
-                   confirmation_id, payload_size);
+        const uint8_t *msg = payload;
+        uint16_t id = (uint16_t)(msg[0] | (msg[1] << 8));
+        if (id == 0x1802u || id == 0x1805u) {
+            uint32_t slot;
+            if (connection_event_count == 4u) {
+                usb_printk("aic8800dc: connection event queue full\n");
+                return -EIO;
+            }
+            slot = (connection_event_head + connection_event_count) % 4u;
+            memcpy(connection_events[slot], response, (uint32_t)ret);
+            connection_event_sizes[slot] = (uint16_t)ret;
+            connection_event_count++;
+        }
+        usb_printk("aic8800dc: waiting cfm=0x%04x skipped event=0x%04x\n",
+                   confirmation_id, (uint32_t)msg[0] | ((uint32_t)msg[1] << 8));
+        /* Channel notifications can precede KEY_ADD/control-port CFMs.
+         * Keep waiting for this command, without transmitting it twice. */
+        if (++unrelated < 16u)
+            goto read_confirmation;
         return -EIO;
     }
     {
@@ -704,10 +750,92 @@ int aic8800dc_usb_bulk_write(const void *buffer, uint32_t length)
     return aic8800dc_bulk_transfer(endpoint, (void *)buffer, length, 0);
 }
 
+int aic8800dc_usb_data_read(void *buffer, uint32_t length)
+{
+    if (!aic8800dc_wifi_ready() || !aic8800dc_iface)
+        return -ENODEV;
+    return aic8800dc_bulk_transfer(aic8800dc_iface->endpoint_in,
+                                   buffer, length, 1);
+}
+
+int aic8800dc_usb_data_read_start(void *buffer, uint32_t length)
+{
+    int ret;
+    if (!aic8800dc_wifi_ready() || !aic8800dc_iface || !buffer || !length)
+        return -ENODEV;
+    if (aic8800dc_data_rx_armed)
+        return 0;
+    usb_setup_transfer(aic8800dc_usb, aic8800dc_iface->endpoint_in,
+                       &aic8800dc_data_rx_transfer, USB_TRANSFER_BULK);
+    ret = usb_in_transaction(&aic8800dc_data_rx_transfer, 0, buffer, length);
+    if (ret < 0) {
+        usb_delete_transfer(&aic8800dc_data_rx_transfer);
+        return ret;
+    }
+    usb_schedule_transfer(&aic8800dc_data_rx_transfer);
+    aic8800dc_data_rx_armed = 1;
+    return 0;
+}
+
+int aic8800dc_usb_data_read_poll(void)
+{
+    int length;
+    if (!aic8800dc_data_rx_armed)
+        return -EAGAIN;
+    if (!usb_poll_transfer(&aic8800dc_data_rx_transfer))
+        return 0;
+    length = aic8800dc_data_rx_transfer.success ?
+             aic8800dc_data_rx_transfer.actual_length : -EIO;
+    usb_delete_transfer(&aic8800dc_data_rx_transfer);
+    aic8800dc_data_rx_armed = 0;
+    return length > 0 ? length : (length == 0 ? -EIO : length);
+}
+
+int aic8800dc_usb_data_read_stop(void)
+{
+    unsigned int wait;
+    extern void usb_poll_hid_interrupts(void);
+
+    if (!aic8800dc_data_rx_armed)
+        return 0;
+    if (!aic8800dc_data_rx_transfer.trb_released) {
+        if (aic8800dc_data_rx_transfer.dev &&
+            aic8800dc_data_rx_transfer.dev->type == USB_TYPE_XHCI) {
+            if (xhci_cancel_transfer(&aic8800dc_data_rx_transfer) < 0)
+                return -EIO;
+        } else {
+            usb_wait_transfer(&aic8800dc_data_rx_transfer);
+        }
+    }
+    for (wait = 0; wait < 200 &&
+         !aic8800dc_data_rx_transfer.trb_released; wait++) {
+        usb_poll_interrupts();
+        usb_poll_hid_interrupts();
+        tick_delay(1000);
+    }
+    if (!aic8800dc_data_rx_transfer.trb_released)
+        return -EIO;
+    usb_delete_transfer(&aic8800dc_data_rx_transfer);
+    aic8800dc_data_rx_armed = 0;
+    return 0;
+}
+
+int aic8800dc_usb_data_write(const void *buffer, uint32_t length)
+{
+    if (!aic8800dc_wifi_ready() || !aic8800dc_iface)
+        return -ENODEV;
+    return aic8800dc_bulk_transfer(aic8800dc_iface->endpoint_out,
+                                   (void *)buffer, length, 0);
+}
+
 void aic8800dc_usb_remove(struct usb_dev_t *usb)
 {
     if (aic8800dc_usb != usb)
         return;
+    aic8800dc_connection_reset();
+    if (aic8800dc_data_rx_armed &&
+        aic8800dc_usb_data_read_stop() < 0)
+        usb_printk("aic8800dc: RX transfer did not stop cleanly on removal\n");
     aic8800dc_usb = 0;
     aic8800dc_iface = 0;
     aic8800dc_state = AIC8800DC_ABSENT;
@@ -731,16 +859,4 @@ int aic8800dc_wifi_status(void)
 int aic8800dc_wifi_ready(void)
 {
     return aic8800dc_state == AIC8800DC_DETECTED && aic8800dc_boot_complete;
-}
-
-int aic8800dc_wifi_connect(const char *ssid, const char *password)
-{
-    (void)ssid;
-    (void)password;
-    return aic8800dc_state == AIC8800DC_ABSENT ? -ENODEV : -ENOSYS;
-}
-
-int aic8800dc_wifi_disconnect(void)
-{
-    return aic8800dc_state == AIC8800DC_ABSENT ? -ENODEV : -ENOSYS;
 }

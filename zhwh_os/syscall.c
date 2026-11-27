@@ -1056,19 +1056,23 @@ void syscall_dispatch(struct trapframe *tf) {
                 if (!kpassword[i]) break;
             }
             kpassword[i < 63 ? i : 63] = 0;
-            tf->eax = rtl8188eu_wifi_connect(kssid, kpassword);
+            tf->eax = aic8800dc_wifi_status() != AIC8800DC_ABSENT ?
+                aic8800dc_wifi_connect(kssid, kpassword) :
+                rtl8188eu_wifi_connect(kssid, kpassword);
             for (i = 0; i < (int)sizeof(kpassword); i++) kpassword[i] = 0;
             queue_usb_log_snapshot_after_wifi("connect");
             break;
         }
         case SYS_WIFI_DISCONNECT: {
             // wifi_disconnect() - WiFi 
-            tf->eax = rtl8188eu_wifi_disconnect();
+            tf->eax = aic8800dc_wifi_status() != AIC8800DC_ABSENT ?
+                aic8800dc_wifi_disconnect() : rtl8188eu_wifi_disconnect();
             break;
         }
         case SYS_WIFI_STATUS: {
             // wifi_status() - WiFi 
-            tf->eax = rtl8188eu_wifi_status();
+            tf->eax = aic8800dc_wifi_status() != AIC8800DC_ABSENT ?
+                aic8800dc_connection_status() : rtl8188eu_wifi_status();
             break;
         }
         case SYS_WIFI_LOAD_FIRMWARE: {

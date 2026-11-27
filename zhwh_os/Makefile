@@ -80,6 +80,7 @@ C_SOURCES += net/wifi/dma.c  # 添加 DMA 管理
 C_SOURCES += net/wifi/firmware.c  # 添加固件加载
 C_SOURCES += net/rtl8188eu_wifi/rtl8188eu_usb.c  # RTL8188EUS USB WiFi
 C_SOURCES += net/rtl8188eu_wifi/wpa2_crypto.c # WPA2-PSK crypto primitives
+C_SOURCES += net/aic8800dc_wifi/aic8800dc_wpa2.c
 C_SOURCES += net/rtl8188eu_wifi/rtl8188eufw.c  # RTL8188EUS firmware
 C_SOURCES += net/rtl8188eu_wifi/rtl8188eu_tables.c # RTL8188E PHY/AGC/RF tables
 C_SOURCES += net/aic8800dc_wifi/aic8800dc_usb.c # AIC8800DC USB WiFi bring-up stub

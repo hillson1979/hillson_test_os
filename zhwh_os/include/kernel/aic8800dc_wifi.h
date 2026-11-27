@@ -139,10 +139,18 @@ int aic8800dc_usb_probe(struct usb_interface_t *iface);
 int aic8800dc_wifi_start(void);
 void aic8800dc_usb_remove(struct usb_dev_t *usb);
 int aic8800dc_usb_bulk_read(void *buffer, uint32_t length);
+int aic8800dc_usb_event_read(void *buffer, uint32_t length);
+void aic8800dc_usb_events_clear(void);
 int aic8800dc_usb_bulk_write(const void *buffer, uint32_t length);
+int aic8800dc_usb_data_read(void *buffer, uint32_t length);
+int aic8800dc_usb_data_read_start(void *buffer, uint32_t length);
+int aic8800dc_usb_data_read_poll(void);
+int aic8800dc_usb_data_read_stop(void);
+int aic8800dc_usb_data_write(const void *buffer, uint32_t length);
 int aic8800dc_wifi_status(void);
 /* True once the firmware boot sequence and post-boot handshake are done. */
 int aic8800dc_wifi_ready(void);
+void aic8800dc_wifi_poll(void);
 
 /* One Wi-Fi network found by aic8800dc_wifi_scan(). */
 struct aic8800dc_scan_result {
@@ -153,6 +161,8 @@ struct aic8800dc_scan_result {
     int8_t rssi;
     uint8_t rsn;
     uint8_t privacy;
+    uint8_t rsn_len;
+    uint8_t rsn_ie[64];
 };
 /* Full-MAC scan: MM_START + MM_ADD_IF (first call), SCANU_START_REQ and
  * result collection.  Returns the number of networks found. */
@@ -161,5 +171,13 @@ int aic8800dc_wifi_scan(void);
 const struct aic8800dc_scan_result *aic8800dc_scan_result_get(uint32_t *count);
 int aic8800dc_wifi_connect(const char *ssid, const char *password);
 int aic8800dc_wifi_disconnect(void);
+/* Connection state uses the existing Wi-Fi syscall ABI: ready=2,
+ * associating=6, connected=8, failed=9. Device status remains separate. */
+int aic8800dc_connection_status(void);
+void aic8800dc_connection_reset(void);
+int aic8800dc_wpa2_prepare(const struct aic8800dc_scan_result *target,
+                           const char *password, uint8_t rsn_ie[22]);
+int aic8800dc_wpa2_handshake(uint8_t vif, uint8_t sta);
+void aic8800dc_wpa2_clear(void);
 
 #endif

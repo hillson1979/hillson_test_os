@@ -21,6 +21,7 @@
 #include "net/wifi/atheros.h"
 #include "fs.h"
 #include "graph/selftest.h"
+#include <kernel/aic8800dc_wifi.h>
 
 /* Keep physical NIC access out of the critical desktop boot path. */
 #define BOOT_AUTO_NETWORK 0
@@ -1438,6 +1439,8 @@ void usb_periodic_poll_callback(void)
         extern void rtl8188eu_wifi_poll(void);
         rtl8188eu_wifi_poll();
     }
+    /* AIC uses one persistent Bulk-IN transfer, completed from this path. */
+    aic8800dc_wifi_poll();
 
     int max_ctrl = num_uhci_controllers;
     if (max_ctrl < 1) max_ctrl = 1;

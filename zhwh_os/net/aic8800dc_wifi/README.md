@@ -83,9 +83,8 @@ and collects the `SCANU_START_CFM_ADDTIONAL` /
 `SCANU_RESULT_IND` (beacon and probe-response frames) /
 `SCANU_START_CFM` stream. Request structs replicate the upstream
 host-side natural alignment byte for byte. Results are deduplicated by
-BSSID and exposed through `aic8800dc_scan_result_get()` for the future
-connect path. `connect`/`disconnect` still return `-ENOSYS` while a
-matching adapter is present.
+BSSID and exposed through `aic8800dc_scan_result_get()` for the connect
+path. Connect, disconnect and status syscalls select AIC when it is present.
 
 The driver exports the firmware names and upstream load addresses through
 `aic8800dc_firmware_parts()`. Entries with the same address are alternatives
@@ -94,10 +93,9 @@ selected by chip revision and IPC mode; they are not all uploaded together.
 The supplied Linux driver is not a portable USB-only implementation. It splits
 the device across a firmware-loader module and a cfg80211 driver, and the latter
 uses Linux workqueues, URBs, skb/netdev, firmware APIs, and a large IPC/MAC
-implementation. The Hillson port has basic synchronous bulk I/O and runtime
-firmware loading, but still lacks the response-confirmation flow, firmware
-selection/boot handshake, and the radio IPC/MAC implementation needed to
-initialize the adapter safely.
+implementation. The Hillson port replaces those dependencies with synchronous
+USB I/O, embedded firmware, command confirmations, scan/association IPC and
+an initial WPA2 supplicant. General network data polling is still pending.
 
 Firmware files copied from `F:/aic8800-modern-kernel-master/fw/aic8800DC/`:
 
@@ -111,14 +109,31 @@ Firmware files copied from `F:/aic8800-modern-kernel-master/fw/aic8800DC/`:
 - `fmacfw_rf_patch_8800dc.bin`
 - `lmacfw_rf_8800dc.bin`
 
-The `fw/` files are data assets, not compiled into the kernel. Their selection
+The `fw/` files are embedded data assets in the kernel image. Their selection
 depends on chip revision and IPC mode, as implemented in the supplied Linux
 `aicwf_compat_8800dc.c`. The source driver's license is included as `LICENSE`;
 preserve it and the upstream notices when extending this port.
 
-Next required work is the connect path (`SM_CONNECT_REQ` / key install /
-join, following the upstream wext join flow) and adapting Ethernet RX/TX
-to `net_device_t`.
+The connect syscall selects the strongest matching scan entry, sends
+`SM_CONNECT_REQ`, and waits for `SM_CONNECT_IND` matching the VIF and BSSID.
+Open AP association and WPA2-PSK/CCMP initial four-way handshake are implemented
+for hardware testing. WPA2 validates AP capabilities, derives PMK/PTK, exchanges
+EAPOL over the first USB bulk pair, verifies MIC/ANonce/replay/RSN, unwraps GTK,
+installs PTK/GTK with MM_KEY_ADD, sends M4 and authorizes the controlled port.
+The password must be 8-63 bytes; WEP, WPA1/TKIP, enterprise, SAE and mandatory
+PMF are rejected. A CPU with RDRAND is required for secure SNonce generation.
+No passwords, PMK, PTK or GTK are logged; temporary secrets are erased.
+
+After association, the driver registers `wlan1` with the kernel network stack,
+submits a persistent asynchronous data-IN transfer, deaggregates the 4-byte
+aligned USB RX stream, and delivers Ethernet MSDUs (or converts uploaded
+802.11/LLC data frames) through `net_rx_packet`. Ethernet TX is wrapped in the
+full-MAC host descriptor and sent on the data OUT endpoint. DHCP Discover,
+Offer, Request and ACK handling configures the local address, netmask and
+gateway; the bounded wait continues polling USB RX while DHCP is active.
+These paths are implemented but still require compilation and on-device
+validation. Background disconnect indications and periodic GTK rekey are not
+serviced yet, so status is the last observed link state.
 
 Hardware bring-up notes (all discovered during on-machine testing):
 - The chip's virtual CD-ROM (5721) refuses bulk commands until it sees the
