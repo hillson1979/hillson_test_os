@@ -126,7 +126,9 @@ int aic8800dc_userconfig_load(void);
 const struct aic8800dc_userconfig *aic8800dc_userconfig_get(void);
 
 int aic8800dc_usb_match(const struct usb_dev_t *usb);
+int aic8800dc_usb_register(struct usb_interface_t *iface);
 int aic8800dc_usb_probe(struct usb_interface_t *iface);
+int aic8800dc_wifi_start(void);
 void aic8800dc_usb_remove(struct usb_dev_t *usb);
 int aic8800dc_usb_bulk_read(void *buffer, uint32_t length);
 int aic8800dc_usb_bulk_write(const void *buffer, uint32_t length);

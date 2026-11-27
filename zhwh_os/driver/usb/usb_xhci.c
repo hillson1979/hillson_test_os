@@ -168,21 +168,25 @@ volatile int g_xhci_init_complete = 0;
 static struct usb_dev_t *xhci_wifi_probe_attempted;
 
 /* Synchronous transfer scratch buffers. The OS performs one USB transfer
- * at a time, so a small rotating pool replaces the per-transaction
- * allocations that would otherwise exhaust the 8 MB DMA region (the DMA
- * bump allocator cannot free). Slots stay valid until their transfer
- * completes; four slots cover the worst case of one pending HID re-arm
- * plus one bulk TD. Oversized transfers fall back to the bump pool. */
+ * at a time, so a small pool replaces the per-transaction allocations
+ * that would otherwise exhaust the 8 MB DMA region (the DMA bump
+ * allocator cannot free). Slots are handed out only when not in use and
+ * are returned when the transaction's data is retired
+ * (xhci_free_transaction_data). A long-lived armed transfer (e.g. the
+ * rtl8188eu persistent 15 KB Bulk-IN) keeps its slot for as long as it
+ * is armed; plain round-robin would eventually hand that slot out a
+ * second time and corrupt the armed TD's DMA buffer. Slots are 16 KB so
+ * the rtl8188eu RX aggregate (15360 bytes) fits the pool. Oversized
+ * transfers fall back to the bump pool. */
 #define XHCI_XFER_POOL_SLOTS     4
-#define XHCI_XFER_POOL_SLOT_SIZE 1024
+#define XHCI_XFER_POOL_SLOT_SIZE 16384
 
 static uint8_t *xhci_xfer_pool[XHCI_XFER_POOL_SLOTS];
 static uint32_t xhci_xfer_pool_phys[XHCI_XFER_POOL_SLOTS];
-static int xhci_xfer_pool_next = 0;
+static volatile uint8_t xhci_xfer_pool_inuse[XHCI_XFER_POOL_SLOTS];
 
 static void *xhci_xfer_buf_alloc(uint32_t len, uint32_t *phys)
 {
-    void *buf;
     int i;
 
     if (len > XHCI_XFER_POOL_SLOT_SIZE || !phys)
@@ -196,10 +200,33 @@ static void *xhci_xfer_buf_alloc(uint32_t len, uint32_t *phys)
                 return NULL;
         }
     }
-    buf = xhci_xfer_pool[xhci_xfer_pool_next];
-    *phys = xhci_xfer_pool_phys[xhci_xfer_pool_next];
-    xhci_xfer_pool_next = (xhci_xfer_pool_next + 1) % XHCI_XFER_POOL_SLOTS;
-    return buf;
+    for (i = 0; i < XHCI_XFER_POOL_SLOTS; i++) {
+        if (xhci_xfer_pool[i] && !xhci_xfer_pool_inuse[i]) {
+            xhci_xfer_pool_inuse[i] = 1;
+            *phys = xhci_xfer_pool_phys[i];
+            return xhci_xfer_pool[i];
+        }
+    }
+    return NULL;
+}
+
+/* Return a pool buffer to its slot. Buffers outside the pool (bump
+ * fallback) are intentionally not freed; the bump allocator cannot
+ * free. */
+static void xhci_xfer_buf_release(void *buf)
+{
+    int i;
+
+    if (!buf || !xhci_xfer_pool[0])
+        return;
+    for (i = 0; i < XHCI_XFER_POOL_SLOTS; i++) {
+        if (xhci_xfer_pool[i] &&
+            buf >= (void *)xhci_xfer_pool[i] &&
+            buf < (void *)(xhci_xfer_pool[i] + XHCI_XFER_POOL_SLOT_SIZE)) {
+            xhci_xfer_pool_inuse[i] = 0;
+            return;
+        }
+    }
 }
 
 /* Physical-machine diagnostics: solve the low-speed HID device first. */
@@ -207,6 +234,8 @@ static void *xhci_xfer_buf_alloc(uint32_t len, uint32_t *phys)
 static int g_usb_msc_runtime_enabled = 0;
 static volatile int g_xhci_msc_rescan_requested;
 static uint32_t xhci_csc_events = 0;
+static int xhci_aic_port = -1;
+static uint32_t poll_heartbeat = 0;
 
 /* PC speaker diagnostics: audible progress beacons that survive a frozen
  * display. xhci_beep() is used for boot milestones; the poll loop emits a
@@ -243,15 +272,54 @@ extern void vbe_get_resolution(uint16_t *width, uint16_t *height);
 extern uint8_t vbe_get_bpp(void);
 extern uint16_t vbe_get_pitch(void);
 
-/* The block colour doubles as a boot-progress marker: stages set the
- * colour via xhci_fb_set_color(); if the kernel hangs, the block keeps
- * showing the last stage's colour. A subtle blink (low bit toggled
- * every 4096 iterations) shows poll-loop liveness. */
-static uint32_t xhci_fb_color = 0x00FF2020u;
+/* Boot-progress marker drawn directly into the VBE framebuffer (mapped
+ * at 0xF0000000): a large 7-segment stage number in the top-left corner.
+ * If the kernel hangs, the number keeps showing the last stage. The
+ * digit brightness toggles every 4096 poll iterations (liveness blink). */
+static int xhci_fb_stage = 0;
 
-void xhci_fb_set_color(uint32_t color)
+void xhci_fb_set_stage(int stage)
 {
-    xhci_fb_color = color;
+    xhci_fb_stage = stage;
+}
+
+/* Seven-segment patterns, bit 0=a (top) .. bit 6=g (middle). */
+static const uint8_t xhci_seg7[10] = {
+    0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F,
+};
+
+static void xhci_fb_fill_rect(volatile uint32_t *p, uint32_t pitch_px,
+                              uint32_t x, uint32_t y, uint32_t w,
+                              uint32_t h, uint32_t c)
+{
+    uint32_t yy, xx;
+
+    for (yy = 0; yy < h; yy++)
+        for (xx = 0; xx < w; xx++)
+            p[(y + yy) * pitch_px + x + xx] = c;
+}
+
+static void xhci_fb_draw_digit(volatile uint32_t *p, uint32_t pitch_px,
+                               uint32_t x, uint32_t y, int d, uint32_t c)
+{
+    uint8_t s = xhci_seg7[d & 15];
+    const uint32_t W = 40, H = 70, T = 8;
+
+    if (s & 0x01) /* a: top */
+        xhci_fb_fill_rect(p, pitch_px, x + T, y, W - 2 * T, T, c);
+    if (s & 0x02) /* b: upper right */
+        xhci_fb_fill_rect(p, pitch_px, x + W - T, y + T, T, H / 2 - T, c);
+    if (s & 0x04) /* c: lower right */
+        xhci_fb_fill_rect(p, pitch_px, x + W - T, y + H / 2, T, H / 2 - T, c);
+    if (s & 0x08) /* d: bottom */
+        xhci_fb_fill_rect(p, pitch_px, x + T, y + H - T, W - 2 * T, T, c);
+    if (s & 0x10) /* e: lower left */
+        xhci_fb_fill_rect(p, pitch_px, x, y + H / 2, T, H / 2 - T, c);
+    if (s & 0x20) /* f: upper left */
+        xhci_fb_fill_rect(p, pitch_px, x, y + T, T, H / 2 - T, c);
+    if (s & 0x40) /* g: middle */
+        xhci_fb_fill_rect(p, pitch_px, x + T, y + H / 2 - T / 2, W - 2 * T, T,
+                          c);
 }
 
 static void xhci_fb_heartbeat(uint32_t tick)
@@ -261,38 +329,43 @@ static void xhci_fb_heartbeat(uint32_t tick)
     uint16_t pitch = vbe_get_pitch();
     volatile uint8_t *fb = (volatile uint8_t *)0xF0000000u;
     static int logged = 0;
-    int x, y;
+    int stage;
+
+    (void)tick;
 
     if (!logged) {
         logged = 1;
         usb_printk("xhci: fb heartbeat bpp=%d pitch=%d\n", bpp, pitch);
     }
-    if (!vbe_get_framebuffer())
+    if (!vbe_get_framebuffer() || bpp != 32)
         return;
     vbe_get_resolution(&w, &h);
-    if (!w || !h || !pitch || w < 16 || h < 16)
+    if (!w || !h || !pitch || w < 130 || h < 100)
         return;
 
-    if (bpp == 32) {
+    {
         volatile uint32_t *p = (volatile uint32_t *)fb;
-        uint32_t c32 = xhci_fb_color;
-        if ((tick & 1u) == 0)
-            c32 ^= 0x00101010u; /* liveness blink */
-        for (y = 0; y < 12; y++)
-            for (x = 0; x < 12; x++)
-                p[(uint32_t)(4 + y) * (pitch / 4u) + 4u + (uint32_t)x] = c32;
-    } else if (bpp == 24) {
-        uint8_t c24 = (uint8_t)(xhci_fb_color & 0xFFu);
-        if ((tick & 1u) == 0)
-            c24 ^= 0x10u;
-        for (y = 0; y < 12; y++)
-            for (x = 0; x < 12; x++) {
-                uint32_t off = (uint32_t)(4 + y) * pitch +
-                               (uint32_t)(4 + x) * 3u;
-                fb[off] = c24;
-                fb[off + 1] = c24;
-                fb[off + 2] = c24;
-            }
+        uint32_t pitch_px = pitch / 4u;
+        uint32_t c = ((tick >> 12) & 1u) ? 0x00F0F0F0u : 0x00A0A0A0u;
+        int phase;
+
+        /* Top-left: boot stage (0-14 etc.). */
+        stage = xhci_fb_stage;
+        if (stage < 0)
+            stage = 0;
+        if (stage > 99)
+            stage = 99;
+        xhci_fb_fill_rect(p, pitch_px, 4, 4, 112, 86, 0x00101010u);
+        xhci_fb_draw_digit(p, pitch_px, 12, 12, stage / 10, c);
+        xhci_fb_draw_digit(p, pitch_px, 60, 12, stage % 10, c);
+
+        /* Top-right: live poll counter (mod 100). A changing number
+         * proves the poll loop is running; frozen means it is dead. */
+        phase = (int)(poll_heartbeat % 100u);
+        xhci_fb_fill_rect(p, pitch_px, (uint32_t)w - 116u, 4, 112, 86,
+                          0x00101010u);
+        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 108u, 12, phase / 10, c);
+        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 60u, 12, phase % 10, c);
     }
 }
 /* One eject attempt per boot for the AIC8800DC virtual CD-ROM, so a chip
@@ -2763,6 +2836,7 @@ static void xhci_in_transaction(struct usb_transaction_t *transaction)
 
     if (!tr->ring) {
         usb_printk("%s: no transfer ring for IN ep=%d\n", "xhci", ep_id);
+        transfer->setup_error = 1;
         return;
     }
 
@@ -2791,6 +2865,7 @@ static void xhci_in_transaction(struct usb_transaction_t *transaction)
         }
         if (!data_buf) {
             usb_printk("%s: failed to alloc IN buffer\n", "xhci");
+            transfer->setup_error = 1;
             return;
         }
         /* Start with a deterministic payload.  If the controller completes
@@ -2843,6 +2918,9 @@ static void xhci_in_transaction(struct usb_transaction_t *transaction)
                            (int)data_trb.status, data_trb.control,
                            tr->enqueue, tr->dequeue, tr->ccs);
             }
+        } else {
+            usb_printk("%s: IN ring full ep=%d\n", "xhci", ep_id);
+            transfer->setup_error = 1;
         }
     }
     (void)is_ctrl;
@@ -3302,10 +3380,23 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
 {
     uint32_t i = xhci->init_port_cursor;
     if (i >= xhci->port_count) {
-        if (xhci->init_usb || xhci->init_transfer || xhci->init_ctrl_buf ||
-            xhci->init_slot_id) {
-            if (xhci_cleanup_init_device(xhci) < 0)
+        int leftover = 0;
+
+        if (xhci->init_usb)
+            leftover = 1;
+        else if (xhci->init_transfer)
+            leftover = 2;
+        else if (xhci->init_ctrl_buf)
+            leftover = 3;
+        else if (xhci->init_slot_id)
+            leftover = 4;
+        if (leftover) {
+            xhci_fb_set_stage(20 + leftover);
+            usb_printk("xhci: scan completion leftover=%d\n", leftover);
+            if (xhci_cleanup_init_device(xhci) < 0) {
+                usb_printk("xhci: scan completion cleanup failed\n");
                 return;
+            }
         }
         xhci->flags |= XHCI_FLAG_PORTSENABLED;
         usb_printk("xhci: initial port scan complete\n");
@@ -3879,10 +3970,11 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
                 return;
             }
             aic8800dc_storage_eject_attempted = 1;
+            xhci_aic_port = xhci->init_port_cursor;
             usb_printk("xhci: AIC8800DC storage mode; ejecting to switch "
                        "to WLAN\n");
             kernel_usb_msc_status_line("MSC", "AIC8800DC storage mode - ejecting");
-            xhci_fb_set_color(0x009020FFu); /* purple: eject branch */
+            xhci_fb_set_stage(8); /* eject branch entered */
             tick_delay(500000);
             {
                 int eject_ret = usb_msd_eject(xhci->init_iface);
@@ -3892,7 +3984,7 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
                 else
                     xhci_request_msc_port_rescan();
             }
-            xhci_fb_set_color(0x0020FF90u); /* teal: eject done */
+            xhci_fb_set_stage(9); /* eject done */
             if (xhci_cleanup_init_device(xhci) < 0)
                 return;
             xhci->init_port_phase = 0;
@@ -4095,6 +4187,8 @@ static void xhci_enable_next_port(volatile struct xhci_dev_t *xhci)
         xhci->slots[slot].configured = 1;
         xhci->slots[slot].speed = xhci->init_port_speed;
         xhci->slots[slot].port = i;
+        if (xhci->init_usb->vendor == 0xa69c)
+            xhci_fb_set_stage(12); /* 88dc published */
         usb_printk("xhci: async port %d ready slot=%d speed=%d\n",
                    i, slot, xhci->init_port_speed);
         xhci->init_usb = NULL;
@@ -4184,6 +4278,7 @@ int xhci_probe_deferred_wifi(void)
 
     if (xhci_wifi_probe_attempted)
         return 0;
+    xhci_fb_set_stage(14); /* probe finder ran, no wifi device yet */
 
     while (xhci) {
         int slot;
@@ -4191,8 +4286,7 @@ int xhci_probe_deferred_wifi(void)
             struct usb_dev_t *usb = xhci->slots[slot].usb;
             struct usb_interface_t *iface;
 
-            if (!usb || (!rtl8188eu_usb_match(usb) &&
-                         !aic8800dc_usb_match(usb)))
+            if (!usb || !rtl8188eu_usb_match(usb))
                 continue;
             for (iface = usb->interfaces; iface; iface = iface->next) {
                 if (!iface->endpoint_in || !iface->endpoint_out ||
@@ -4207,9 +4301,6 @@ int xhci_probe_deferred_wifi(void)
                                usb->vendor, usb->product);
                     return rtl8188eu_usb_probe(iface);
                 }
-                usb_printk("xhci: deferred AIC8800DC probe for %04x:%04x\n",
-                           usb->vendor, usb->product);
-                return aic8800dc_usb_probe(iface);
             }
         }
         xhci = xhci->next;
@@ -4270,6 +4361,7 @@ static void xhci_out_transaction(struct usb_transaction_t *transaction)
 
     if (!tr->ring) {
         usb_printk("%s: no transfer ring for OUT ep=%d\n", "xhci", ep_id);
+        transfer->setup_error = 1;
         return;
     }
 
@@ -4288,6 +4380,7 @@ static void xhci_out_transaction(struct usb_transaction_t *transaction)
         }
         if (!data_buf) {
             usb_printk("%s: failed to alloc OUT buffer\n", "xhci");
+            transfer->setup_error = 1;
             return;
         }
         A_memcpy(data_buf, transaction->buf, transaction->len);
@@ -4319,6 +4412,9 @@ static void xhci_out_transaction(struct usb_transaction_t *transaction)
         if (idx >= 0) {
             transaction->hc_trb_phys =
                 tr->phys + (uintptr_t)idx * sizeof(struct xhci_trb_t);
+        } else {
+            usb_printk("%s: OUT ring full ep=%d\n", "xhci", ep_id);
+            transfer->setup_error = 1;
         }
     }
 }
@@ -5343,6 +5439,9 @@ static void xhci_free_transaction_data(volatile struct usb_transaction_t *transa
             A_memcpy(transaction->buf, (void *)transaction->data, copy_len);
         }
     }
+    /* Return the scratch buffer to the pool.  Skip the sentinel and
+     * non-buffer values (setup-stage data holds a ring index). */
+    xhci_xfer_buf_release((void *)transaction->data);
     transaction->data = NULL;
 }
 
@@ -5532,7 +5631,6 @@ void xhci_poll(void)
     volatile struct xhci_dev_t *xhci = first_xhci;
     volatile uint32_t port;
     uint32_t ready;
-    static uint32_t poll_heartbeat = 0;
 
     /* Heartbeat on the USB status panel: the iteration counter lets a
      * frozen screen show whether the poll loop is still alive, and the
@@ -5546,9 +5644,9 @@ void xhci_poll(void)
                  (int)xhci_csc_events);
         kernel_usb_msc_status_line("xhci poll", beat);
     }
-    /* Redraw every iteration; the colour flips every 4096 iterations so
-     * the corner visibly blinks even if the desktop repaints over it. */
-    xhci_fb_heartbeat(poll_heartbeat >> 12);
+    /* Redraw every iteration; the digit brightness flips every 4096
+     * iterations (liveness blink). */
+    xhci_fb_heartbeat(poll_heartbeat);
     /* Audible liveness click. */
     if ((poll_heartbeat & 0xFFFF) == 0)
         xhci_beep(1, 20, 0);
@@ -5573,6 +5671,7 @@ void xhci_poll(void)
                     if (port < 64)
                         xhci->port_attempted &= ~(1ULL << port);
                     found = 1;
+                    xhci_fb_set_stage(50 + (int)port); /* rescan port */
                 }
             }
             if (found) {
@@ -5621,6 +5720,8 @@ void xhci_poll(void)
 
                 if (portsc & XHCI_PORT_CCS) {
                     usb_printk("xhci: device connected on port %d\n", port);
+                    if ((int)port == xhci_aic_port)
+                        xhci_fb_set_stage(11); /* chip reconnect */
                     if (port < 64 &&
                         (xhci->port_attempted & (1ULL << port))) {
                         usb_printk("xhci: duplicate connect change on "
@@ -5630,6 +5731,8 @@ void xhci_poll(void)
                     }
                 } else {
                     usb_printk("xhci: device removed from port %d\n", port);
+                    if ((int)port == xhci_aic_port)
+                        xhci_fb_set_stage(10); /* chip removed */
                     xhci_remove_port_device(xhci, port);
                     if (port < 64)
                         xhci->port_attempted &= ~(1ULL << port);
@@ -5667,14 +5770,38 @@ int xhci_all_ports_enabled(void)
         return 1;
     if (!xhci) return 0;
     while (xhci) {
-        if (!(xhci->flags & XHCI_FLAG_PORTSENABLED)) return 0;
-        if (xhci->init_port_cursor < xhci->port_count) return 0;
-        if (xhci->init_port_phase != 0 || xhci->init_usb ||
-            xhci->init_transfer || xhci->init_ctrl_buf ||
-            xhci->init_slot_id) return 0;
+        if (!(xhci->flags & XHCI_FLAG_PORTSENABLED)) {
+            xhci_fb_set_stage(30); /* flag not set */
+            return 0;
+        }
+        if (xhci->init_port_cursor < xhci->port_count) {
+            xhci_fb_set_stage(31); /* cursor not done */
+            return 0;
+        }
+        if (xhci->init_port_phase != 0) {
+            xhci_fb_set_stage(32); /* phase not idle */
+            return 0;
+        }
+        if (xhci->init_usb) {
+            xhci_fb_set_stage(33); /* init_usb leftover */
+            return 0;
+        }
+        if (xhci->init_transfer) {
+            xhci_fb_set_stage(34); /* init_transfer leftover */
+            return 0;
+        }
+        if (xhci->init_ctrl_buf) {
+            xhci_fb_set_stage(35); /* init_ctrl_buf leftover */
+            return 0;
+        }
+        if (xhci->init_slot_id) {
+            xhci_fb_set_stage(36); /* init_slot_id leftover */
+            return 0;
+        }
         xhci = xhci->next;
     }
     g_xhci_init_complete = 1;
+    xhci_fb_set_stage(13); /* port enumeration complete */
     return 1;
 }
 

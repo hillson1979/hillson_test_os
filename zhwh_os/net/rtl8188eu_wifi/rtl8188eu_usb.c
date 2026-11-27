@@ -2428,7 +2428,10 @@ static int rtl8188eu_bulk_out(struct rtl8188eu_device *dev,
         }
     }
     usb_setup_transfer(dev->usb, endpoint, &transfer, USB_TRANSFER_BULK);
-    usb_out_transaction(&transfer, 0, buffer, length);
+    if (usb_out_transaction(&transfer, 0, buffer, length) < 0) {
+        usb_delete_transfer(&transfer);
+        return -ENOMEM;
+    }
     if (log_management_tx)
         rtl8188eu_log_xhci_transfer(&transfer, "TX-MGMT-setup");
     usb_schedule_transfer(&transfer);
@@ -2600,7 +2603,13 @@ static int rtl8188eu_bulk_in_start(struct rtl8188eu_device *dev,
         return -EINVAL;
     A_memset(buffer, 0, length);
     usb_setup_transfer(dev->usb, dev->bulk_in, transfer, USB_TRANSFER_BULK);
-    usb_in_transaction(transfer, 0, buffer, length);
+    if (usb_in_transaction(transfer, 0, buffer, length) < 0) {
+        /* The HC could not queue the IN request (e.g. DMA buffer alloc
+         * failed).  Treating this as armed would make the caller wait
+         * for a completion that can never arrive. */
+        usb_delete_transfer(transfer);
+        return -ENOMEM;
+    }
     usb_schedule_transfer(transfer);
     return 0;
 }

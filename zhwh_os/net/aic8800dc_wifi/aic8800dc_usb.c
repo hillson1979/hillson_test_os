@@ -8,6 +8,7 @@
 static struct usb_dev_t *aic8800dc_usb;
 static struct usb_interface_t *aic8800dc_iface;
 static enum aic8800dc_state aic8800dc_state = AIC8800DC_ABSENT;
+static int aic8800dc_boot_complete;
 
 static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
     { "fmacfw_patch_8800dc.bin",          AIC8800DC_ROM_FMAC_PATCH_ADDR },
@@ -614,6 +615,16 @@ int aic8800dc_usb_match(const struct usb_dev_t *usb)
            usb->product == AIC8800DC_USB_PRODUCT_ID;
 }
 
+int aic8800dc_usb_register(struct usb_interface_t *iface)
+{
+    if (!iface || !iface->usb || !aic8800dc_usb_match(iface->usb))
+        return -ENODEV;
+    aic8800dc_usb = iface->usb;
+    aic8800dc_iface = iface;
+    aic8800dc_state = AIC8800DC_DETECTED;
+    return 0;
+}
+
 int aic8800dc_usb_probe(struct usb_interface_t *iface)
 {
     struct usb_dev_t *usb;
@@ -623,9 +634,8 @@ int aic8800dc_usb_probe(struct usb_interface_t *iface)
     usb = iface->usb;
     if (!aic8800dc_usb_match(usb))
         return -ENODEV;
-    if (aic8800dc_usb == usb) {
-        return aic8800dc_state == AIC8800DC_DETECTED ? 0 : -EIO;
-    }
+    if (aic8800dc_usb == usb && aic8800dc_boot_complete)
+        return 0;
     if (iface->desc.class != 0xff || !iface->endpoint_in ||
         !iface->endpoint_out ||
         iface->endpoint_in->type != USB_ENDPOINT_BULK ||
@@ -657,6 +667,7 @@ int aic8800dc_usb_probe(struct usb_interface_t *iface)
         aic8800dc_state = AIC8800DC_UNSUPPORTED;
         return -EIO;
     }
+    aic8800dc_boot_complete = 1;
     usb_printk("aic8800dc: LMAC firmware boot sequence complete\n");
     return 0;
 }
@@ -698,6 +709,14 @@ void aic8800dc_usb_remove(struct usb_dev_t *usb)
     aic8800dc_usb = 0;
     aic8800dc_iface = 0;
     aic8800dc_state = AIC8800DC_ABSENT;
+    aic8800dc_boot_complete = 0;
+}
+
+int aic8800dc_wifi_start(void)
+{
+    if (!aic8800dc_iface)
+        return -ENODEV;
+    return aic8800dc_usb_probe(aic8800dc_iface);
 }
 
 int aic8800dc_wifi_status(void)

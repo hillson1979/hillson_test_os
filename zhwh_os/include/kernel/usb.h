@@ -266,6 +266,9 @@ struct usb_transfer_t {
     uint16_t actual_length; /* Bytes completed by the HC for the last event */
     uint8_t  freq;
     uint8_t  need_clear_halt; /* Set by STALL handler, processed deferred */
+    uint8_t  setup_error;   /* HC set this when a transaction could not be
+                               built (e.g. DMA buffer alloc failed); the
+                               usb_*_transaction wrappers propagate it */
     void    *data;          /* HC-specific transfer data (QH/ED pointer) */
     void   (*callback)(void *);
     void    *callback_arg;
@@ -372,10 +375,10 @@ uint8_t usb_setup_transaction(struct usb_transfer_t *transfer,
                                uint8_t type, uint8_t req,
                                uint8_t hival, uint8_t loval,
                                uint16_t index, uint16_t len);
-void usb_in_transaction(struct usb_transfer_t *transfer,
+int usb_in_transaction(struct usb_transfer_t *transfer,
+                        int ctrl_handshake, void *buf, size_t len);
+int usb_out_transaction(struct usb_transfer_t *transfer,
                          int ctrl_handshake, void *buf, size_t len);
-void usb_out_transaction(struct usb_transfer_t *transfer,
-                          int ctrl_handshake, void *buf, size_t len);
                             
 
 /* Control transfer helpers */

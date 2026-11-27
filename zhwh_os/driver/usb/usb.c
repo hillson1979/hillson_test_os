@@ -604,8 +604,8 @@ uint8_t usb_setup_transaction(struct usb_transfer_t *transfer,
 }
 
 
-void usb_in_transaction(struct usb_transfer_t *transfer, 
-                        int ctrl_handshake, void *buf, size_t len)
+int usb_in_transaction(struct usb_transfer_t *transfer,
+                       int ctrl_handshake, void *buf, size_t len)
 {
     struct usb_transaction_t *transaction;
     size_t minlen;
@@ -642,7 +642,7 @@ void usb_in_transaction(struct usb_transfer_t *transfer,
 
     if(!(transaction = usb_alloc_transaction()))
     {
-        return;
+        return -ENOMEM;
     }
 
     transaction->dev = transfer->dev;
@@ -661,25 +661,40 @@ void usb_in_transaction(struct usb_transfer_t *transfer,
     if(!transfer->dev || !transfer->dev->ops || !transfer->dev->ops->in_transaction)
     {
         usb_printk("usb: device with NULL in_transaction() function\n");
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
-    else
-    {
-        transfer->dev->ops->in_transaction(transaction);
-        APPEND_TRANSACTION(transfer, transaction);
-        transfer->endpoint->toggle = !(transfer->endpoint->toggle);
 
-        if(remaining)
-        {
-            //usb_printk("usb_in_transaction: remaining %d, pktsz %d, len %ld, minlen %ld\n", remaining, transfer->pktsz, len, minlen);
-            usb_in_transaction(transfer, transfer->endpoint->toggle,
-                                            (char *)buf + minlen, len);
-        }
+    transfer->setup_error = 0;
+    transfer->dev->ops->in_transaction(transaction);
+    if(transfer->setup_error)
+    {
+        /* The HC could not queue this transaction (e.g. DMA buffer
+         * allocation failed).  Drop it instead of appending it to the
+         * transfer; a doorbell on an empty ring would otherwise look
+         * like a queued request to the caller. */
+        if(transaction->data && transfer->dev->ops->free_transaction_data)
+            transfer->dev->ops->free_transaction_data(transaction);
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
+    APPEND_TRANSACTION(transfer, transaction);
+    transfer->endpoint->toggle = !(transfer->endpoint->toggle);
+
+    if(remaining)
+    {
+        //usb_printk("usb_in_transaction: remaining %d, pktsz %d, len %ld, minlen %ld\n", remaining, transfer->pktsz, len, minlen);
+        if(usb_in_transaction(transfer, transfer->endpoint->toggle,
+                                            (char *)buf + minlen, len) < 0)
+            return -ENOMEM;
+    }
+
+    return 0;
 }
 
 
-void usb_out_transaction(struct usb_transfer_t *transfer, 
-                         int ctrl_handshake, void *buf, size_t len)
+int usb_out_transaction(struct usb_transfer_t *transfer,
+                        int ctrl_handshake, void *buf, size_t len)
 {
     struct usb_dev_t *dev = transfer->dev;
     struct usb_transaction_t *transaction;
@@ -705,7 +720,7 @@ void usb_out_transaction(struct usb_transfer_t *transfer,
 
     if(!(transaction = usb_alloc_transaction()))
     {
-        return;
+        return -ENOMEM;
     }
 
     transaction->dev = transfer->dev;
@@ -724,20 +739,33 @@ void usb_out_transaction(struct usb_transfer_t *transfer,
     if(!dev || !dev->ops || !dev->ops->out_transaction)
     {
         usb_printk("usb: device with NULL out_transaction() function\n");
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
-    else
-    {
-        dev->ops->out_transaction(transaction);
-        APPEND_TRANSACTION(transfer, transaction);
-        transfer->endpoint->toggle = !(transfer->endpoint->toggle);
 
-        if(remaining)
-        {
-            //usb_printk("usb_out_transaction: remaining %d\n", remaining);
-            usb_out_transaction(transfer, transfer->endpoint->toggle,
-                                            (char *)buf + minlen, len);
-        }
+    transfer->setup_error = 0;
+    dev->ops->out_transaction(transaction);
+    if(transfer->setup_error)
+    {
+        /* Same as usb_in_transaction: a transaction the HC could not
+         * queue must not be scheduled. */
+        if(transaction->data && dev->ops->free_transaction_data)
+            dev->ops->free_transaction_data(transaction);
+        usb_free_transaction(transaction);
+        return -ENOMEM;
     }
+    APPEND_TRANSACTION(transfer, transaction);
+    transfer->endpoint->toggle = !(transfer->endpoint->toggle);
+
+    if(remaining)
+    {
+        //usb_printk("usb_out_transaction: remaining %d\n", remaining);
+        if(usb_out_transaction(transfer, transfer->endpoint->toggle,
+                                            (char *)buf + minlen, len) < 0)
+            return -ENOMEM;
+    }
+
+    return 0;
 }
 
 
@@ -1292,8 +1320,12 @@ int usb_setup_device(struct usb_dev_t *dev, unsigned int addr)
             else if(aic8800dc_usb_match(dev))
             {
                 found = 1;
-                usb_printk("usb: AIC8800DC wireless adapter detected\n");
-                res = aic8800dc_usb_probe(iface);
+                /* Enumeration runs from the desktop's periodic USB poll.
+                 * Register the interface only; firmware boot has synchronous
+                 * bulk transfers and belongs to an explicit Wi-Fi action. */
+                usb_printk("usb: AIC8800DC wireless adapter detected; "
+                           "firmware boot deferred\n");
+                res = aic8800dc_usb_register(iface);
             }
             else if(iface->desc.class == 0x08 && iface->desc.subclass == 0x06)   // MSD
             {

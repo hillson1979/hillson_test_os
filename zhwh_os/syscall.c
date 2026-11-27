@@ -19,6 +19,7 @@
 #include "usb_display.h"
 #include "mm/user_vm.h"
 #include <kernel/rtl8188eu_wifi.h>
+#include <kernel/aic8800dc_wifi.h>
 
 static uint32_t graph_trace_clock(void)
 {
@@ -1019,12 +1020,19 @@ void syscall_dispatch(struct trapframe *tf) {
             extern void usb_init_poll(void);
             int wifi_polls;
 
-            for (wifi_polls = 0; wifi_polls < 2048; wifi_polls++) {
+            if (aic8800dc_wifi_status() != AIC8800DC_DETECTED) {
+                for (wifi_polls = 0; wifi_polls < 2048; wifi_polls++) {
                 if (xhci_probe_deferred_wifi() == 0)
                     break;
-                usb_init_poll();
+                    usb_init_poll();
+                }
             }
-            tf->eax = rtl8188eu_wifi_scan();
+            if (aic8800dc_wifi_status() == AIC8800DC_DETECTED) {
+                (void)aic8800dc_wifi_start();
+                tf->eax = aic8800dc_wifi_scan();
+            } else {
+                tf->eax = rtl8188eu_wifi_scan();
+            }
             queue_usb_log_snapshot_after_wifi("scan");
             break;
         }
