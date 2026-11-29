@@ -7,6 +7,7 @@
 
 extern "C" {
 #include "libuser_minimal.h"
+unsigned int time_seconds(void);
 }
 
 static int text_equal(const char *a, const char *b)
