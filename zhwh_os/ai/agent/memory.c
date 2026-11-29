@@ -48,6 +48,23 @@ int ai_memory_append(const char *message)
     return written;
 }
 
+int ai_memory_read(char *buffer, int capacity)
+{
+    int fd, total = 0, rc;
+    if (!buffer || capacity < 2) return -1;
+    buffer[0] = '\0';
+    fd = open(AI_MEMORY_PATH, O_RDONLY);
+    if (fd < 0) return -1;
+    while (total < capacity - 1) {
+        rc = read(fd, buffer + total, capacity - 1 - total);
+        if (rc <= 0) break;
+        total += rc;
+    }
+    close(fd);
+    buffer[total] = '\0';
+    return total;
+}
+
 void ai_memory_show(void)
 {
     char buf[256];
