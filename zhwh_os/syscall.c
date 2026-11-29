@@ -505,24 +505,19 @@ void syscall_dispatch(struct trapframe *tf) {
             write_count++;
 
             if (fd == 1 && len < 512) {  // stdout
-                //
                 char kbuf[512];
                 int copied = 0;
 
-                // SMAP
                 for (uint32_t i = 0; i < len; i++) {
                     char c;
                     __asm__ volatile (
-                        "pushfl\n"                    // EFLAGS
-                        "orl $0x40000, (%%esp)\n"    // AC
-                        "popfl\n"
-
-                        "movb (%1), %0\n"             //
-
                         "pushfl\n"
-                        "andl $~0x40000, (%%esp)\n"  // AC
+                        "orl $0x40000, (%%esp)\n"
                         "popfl\n"
-
+                        "movb (%1), %0\n"
+                        "pushfl\n"
+                        "andl $~0x40000, (%%esp)\n"
+                        "popfl\n"
                         : "=&r"(c)
                         : "r"(user_buf + i)
                         : "memory", "cc"
@@ -531,10 +526,23 @@ void syscall_dispatch(struct trapframe *tf) {
                     copied++;
                 }
 
-                // ??????????????????????????????????????????
                 kbuf[copied] = '\0';
                 printf("[USER #%d] %s", write_count, kbuf);
                 tf->eax = copied;
+            } else if (fd > 2 && user_buf && len > 0) {
+                /* File handles are VFS file pointers returned by SYS_OPEN.
+                 * Keep bulk copies off the kernel stack and cap one write. */
+                uint32_t to_write = len < 64 * 1024 ? len : 64 * 1024;
+                char *kbuf = (char *)kmalloc(to_write);
+                if (!kbuf) {
+                    tf->eax = -1;
+                    break;
+                }
+                copy_from_user(kbuf, user_buf, to_write);
+                extern int filp_write(struct file *, const char *, uint32_t);
+                int ret = filp_write((struct file *)fd, kbuf, to_write);
+                kfree(kbuf);
+                tf->eax = ret;
             } else {
                 tf->eax = -1;
             }
