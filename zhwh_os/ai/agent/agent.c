@@ -3,6 +3,7 @@
 #include "toolchain.h"
 #include "selftest.h"
 #include "benchmark.h"
+#include "interrupt_test.h"
 
 static void read_line(char *buffer, int capacity)
 {
@@ -93,6 +94,8 @@ int main(int argc, char **argv)
             (void)ai_selftest_run();
         } else if (ai_starts_with(line, "benchmark")) {
             (void)ai_benchmark_yield();
+        } else if (ai_starts_with(line, "interrupts")) {
+            ai_interrupt_report();
         } else if (ai_starts_with(line, "note ")) {
             if (ai_memory_append(line + 5) >= 0) {
                 printf("[AI] note saved to %s\n", AI_MEMORY_PATH);
