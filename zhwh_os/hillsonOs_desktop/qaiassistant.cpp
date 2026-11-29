@@ -3,12 +3,46 @@
 #include "qdesktopwindow.h"
 #include "qpainter.h"
 #include "../ai/agent/agent.h"
+#include "../ai/agent/orchestrator.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
 #include "libuser_minimal.h"
 unsigned int time_seconds(void);
 }
+
+static int orch_status_agent(const char *, char *out, uint32_t cap)
+{
+    struct ai_mem_stats st;
+    if (!out || cap < 2 || ai_get_mem_stats(&st) != 0) return -1;
+    const char *prefix = "Memory status OK: total=";
+    uint32_t n = 0;
+    while (*prefix && n + 1 < cap) out[n++] = *prefix++;
+    char rev[12]; int k = 0;
+    uint32_t v = st.total_pages;
+    do { rev[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 11);
+    while (k && n + 1 < cap) out[n++] = rev[--k];
+    if (n + 1 < cap) out[n++] = ' ';
+    if (n + 1 < cap) out[n++] = 'p';
+    out[n] = 0;
+    return 0;
+}
+
+static int orch_diagnostic_agent(const char *, char *out, uint32_t cap)
+{
+    struct ai_mem_stats st;
+    if (!out || cap < 2 || ai_get_mem_stats(&st) != 0) return -1;
+    const char *msg = (st.total_pages && st.free_pages * 10U >= st.total_pages)
+        ? "Diagnostic passed: free memory threshold OK"
+        : "Diagnostic warning: low or unavailable memory";
+    uint32_t i = 0;
+    while (msg[i] && i + 1 < cap) { out[i] = msg[i]; ++i; }
+    out[i] = 0;
+    return (st.total_pages && st.free_pages * 10U >= st.total_pages) ? 0 : 1;
+}
+
+static int g_orchestratorReady = 0;
+static uint32_t g_lastOrchTask = 0;
 
 static int text_equal(const char *a, const char *b)
 {
@@ -31,6 +65,12 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     appendLine("Native desktop panel | i386 user space");
     appendLine("Model backend: not connected yet");
     appendLine("Type help for available commands.");
+    if (!g_orchestratorReady) {
+        ai_orch_init();
+        ai_orch_register_agent("system_status", "Read system memory status", orch_status_agent);
+        ai_orch_register_agent("memory_check", "Run a read-only memory check", orch_diagnostic_agent);
+        g_orchestratorReady = 1;
+    }
     appendLine("");
     append("> ");
 }
@@ -89,6 +129,10 @@ void QIAssistant::showHelp()
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
     appendLine("  ask TEXT   - model conversation (backend pending)");
+    appendLine("  agents     - list registered agents");
+    appendLine("  plan check - submit a two-step diagnostic workflow");
+    appendLine("  tick       - execute one workflow step");
+    appendLine("  tasks      - show latest workflow status");
 }
 
 void QIAssistant::showStatus()
@@ -167,6 +211,41 @@ void QIAssistant::executeCommand()
         int n = ai_memory_append(cmd + 5);
         appendLine(n >= 0 ? "[OK] Note saved to /ai_memory.log" :
                             "[ERROR] Could not save note.");
+    } else if (text_equal(cmd, "agents")) {
+        struct ai_orch_agent_info info;
+        appendLine("[Registered agents]");
+        for (uint32_t i = 0; i < ai_orch_agent_count(); ++i) {
+            if (ai_orch_get_agent(i, &info) == 0) {
+                append(info.name); append(" - "); appendLine(info.description);
+            }
+        }
+    } else if (text_equal(cmd, "plan check")) {
+        const struct ai_orch_step plan[] = {
+            { "system_status", "read memory status" },
+            { "memory_check", "check free memory threshold" }
+        };
+        int rc = ai_orch_submit_plan("System health check", plan, 2, &g_lastOrchTask);
+        if (rc == 0) { append("[OK] Workflow queued, task #"); appendNumber(g_lastOrchTask); appendLine(""); }
+        else appendLine("[ERROR] Could not queue workflow (queue full or agent missing).");
+    } else if (text_equal(cmd, "tick")) {
+        int rc = ai_orch_tick();
+        struct ai_orch_task_info info;
+        if (g_lastOrchTask && ai_orch_get_task(g_lastOrchTask, &info) == 0) {
+            append("Task #"); appendNumber(info.id); append(" step "); appendNumber(info.current_step);
+            append("/"); appendNumber(info.step_count); appendLine("");
+            if (info.result[0]) appendLine(info.result);
+            if (info.state == AI_ORCH_TASK_SUCCEEDED) appendLine("[DONE] Workflow completed.");
+            else if (info.state == AI_ORCH_TASK_FAILED) appendLine("[FAILED] Workflow stopped.");
+        } else appendLine(rc == 0 ? "No queued workflow." : "Workflow step executed.");
+    } else if (text_equal(cmd, "tasks")) {
+        struct ai_orch_task_info info;
+        if (!g_lastOrchTask || ai_orch_get_task(g_lastOrchTask, &info) != 0) appendLine("No workflow submitted.");
+        else {
+            append("Task #"); appendNumber(info.id); append(" "); appendLine(info.name);
+            append("State: "); appendNumber(info.state); append(" | step "); appendNumber(info.current_step);
+            append("/"); appendNumber(info.step_count); appendLine("");
+            if (info.result[0]) appendLine(info.result);
+        }
     } else if (ai_starts_with(cmd, "ask ")) {
         appendLine("[Model] No inference session is connected to this desktop yet.");
         appendLine("The existing GGUF/Transformer engine is separate from the Agent.");
