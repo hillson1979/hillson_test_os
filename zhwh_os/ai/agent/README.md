@@ -1,5 +1,7 @@
 # Hillson OS AI Assistant — Agent v0.1
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 This directory adds a small native i386 user-space assistant on top of the
 existing `zhwh_os/ai` inference-engine work. It does not replace
 `../infer.c`, `../transformer.c`, or the GGUF/MatMul code.
