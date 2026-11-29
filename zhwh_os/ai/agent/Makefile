@@ -66,7 +66,7 @@ libuser_agent.o: ../../user/libuser.c ../../user/libuser.h
 ../../lvgl/libgcc_compat.o: ../../lvgl/libgcc_compat.c
 	$(CC) $(CFLAGS) -I../../include -c $< -o $@
 
-%.o: %.c agent.h orchestrator.h toolchain.h selftest.h benchmark.h interrupt_test.h
+%.o: %.c agent.h orchestrator.h toolchain.h selftest.h benchmark.h interrupt_test.h ebpf.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
