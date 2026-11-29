@@ -232,9 +232,9 @@ int ai_toolchain_check(void)
         return AI_TOOLCHAIN_ERR_ABI;
     }
 
-    printf("[USB Toolchain] package layout and ABI marker look compatible\n");
-    printf("[USB Toolchain] runtime execution is still gated by missing process APIs\n");
-    return AI_TOOLCHAIN_ERR_RUNTIME;
+    printf("[USB Toolchain] package layout and declared target look valid\n");
+    printf("[USB Toolchain] this check does not imply that GCC/LD can execute here\n");
+    return AI_TOOLCHAIN_OK;
 }
 
 int ai_toolchain_build(const char *source_path)
