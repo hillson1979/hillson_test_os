@@ -141,3 +141,56 @@ or automatic repair/retry.
 The next prerequisite is a general user-process interface (address-space
 isolation, argv/env, exit status, wait, file descriptors, and pipes), followed
 by a Hillson-target cross toolchain and matching runtime libraries.
+
+
+## v0.5: Self-test and performance observability (phase one)
+
+This phase adds three modules:
+
+- `selftest.c/.h`: validates round-robin alternation between two Agent tasks,
+  each containing eight steps, and checks their final task states.
+- `benchmark.c/.h`: measures approximate user-space `yield()` call throughput
+  over three samples.
+- `interrupt_test.c/.h`: reports missing interrupt telemetry without invoking
+  hardware tests or changing interrupt-controller/device state.
+
+New commands:
+
+```text
+selftest       Test Agent orchestrator round-robin fairness
+benchmark      Measure coarse yield-call throughput
+interrupts     Show available and missing interrupt telemetry
+```
+
+### Interpreting the results
+
+`selftest` tests only the Agent orchestrator. It is not a kernel process
+scheduler benchmark. The current orchestrator is a global singleton without
+snapshot/restore support, so the test runs only when no Agent is registered
+and no task has been submitted. It refuses to reset a non-empty scheduler.
+
+`benchmark` uses the existing `time_seconds()` RTC interface, which has
+one-second granularity. Its result is an approximate count of user-space
+`yield()` calls per second; it is not context-switch latency, CPU cycles, or
+scheduler latency. This clock cannot measure microsecond-scale events.
+
+`interrupts` is a passive capability report. Although the user library
+declares MSI and E1000 interrupt test entry points, this command does not call
+them. Generic IRQ counters, vector statistics, ISR entry/exit timestamps,
+maximum ISR duration, and interrupt-latency telemetry are not currently
+available to this Agent.
+
+### Next step: read-only kernel telemetry
+
+Meaningful kernel process and interrupt measurements require read-only
+telemetry from the kernel, including:
+
+- Per-task run/switch counts, ready-queue wait time, and execution time.
+- Per-IRQ/vector event counts and error/loss counters.
+- IRQ entry/exit timestamps, maxima, and latency histograms.
+- Clock-interrupt jitter, long interrupt-disabled intervals, and interrupt
+  storm counters.
+
+Those interfaces are not implemented in this phase. This phase modifies only
+`zhwh_os/ai/agent/`; it does not fabricate kernel metrics or automatically
+patch scheduler/ISR code.
