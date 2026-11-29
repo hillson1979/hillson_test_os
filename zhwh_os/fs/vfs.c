@@ -343,28 +343,67 @@ inode_t *path_lookup(const char *path) {
 /**
  * @brief 打开文件
  */
-file_t *filp_open(const char *filename, int flags) {
-    printf("[vfs] filp_open: filename ptr=0x%x\n", (uint32_t)filename);
-    printf("[vfs] filp_open: filename[0]=0x%x ('%c'), filename[1]=0x%x\n",
-           (unsigned char)filename[0], filename[0] ? filename[0] : '?',
-           (unsigned char)filename[1]);
-    printf("[vfs] filp_open: '%s', flags=%d\n", filename, flags);
-    printf("[vfs] filp_open: root_sb=0x%x\n", (uint32_t)root_sb);
+/* Create a regular file in the existing parent directory. */
+static inode_t *vfs_create_regular_file(const char *filename)
+{
+    char parent_path[256];
+    char name[128];
+    int len = 0, slash = -1, i, n = 0;
+    inode_t *parent;
+    dentry_t *dentry = NULL;
 
-    // 查找文件
-    inode_t *inode = path_lookup(filename);
-    if (!inode) {
-        // 文件不存在，检查是否需要创建
-        if (flags & O_CREAT) {
-            printf("[vfs] filp_open: file not found, O_CREAT not implemented yet\n");
-            return NULL;
-        } else {
-            printf("[vfs] filp_open: file not found\n");
-            return NULL;
-        }
+    if (!filename) return NULL;
+    while (filename[len] && len < (int)sizeof(parent_path) - 1) {
+        if (filename[len] == '/') slash = len;
+        ++len;
+    }
+    if (filename[len] != '\0' || len == 0) return NULL;
+
+    for (i = slash + 1; i < len && n < (int)sizeof(name) - 1; ++i)
+        name[n++] = filename[i];
+    name[n] = '\0';
+    if (n == 0 || (i < len)) return NULL;
+
+    if (slash < 0) {
+        parent_path[0] = '.';
+        parent_path[1] = '\0';
+    } else if (slash == 0) {
+        parent_path[0] = '/';
+        parent_path[1] = '\0';
+    } else {
+        for (i = 0; i < slash; ++i) parent_path[i] = filename[i];
+        parent_path[slash] = '\0';
     }
 
-    // 分配 file 结构
+    parent = path_lookup(parent_path);
+    if (!parent || !S_ISDIR(parent->i_mode) ||
+        !parent->i_op || !parent->i_op->create) {
+        printf("[vfs] O_CREAT: parent unavailable or create unsupported: %s\n",
+               parent_path);
+        return NULL;
+    }
+
+    if (parent->i_op->create(parent, name, S_IFREG | 0644, &dentry) != 0 ||
+        !dentry || !dentry->d_inode) {
+        printf("[vfs] O_CREAT: create failed: %s/%s\n", parent_path, name);
+        return NULL;
+    }
+    printf("[vfs] O_CREAT: created %s\n", filename);
+    return dentry->d_inode;
+}
+
+file_t *filp_open(const char *filename, int flags) {
+    if (!filename) return NULL;
+    printf("[vfs] filp_open: '%s', flags=%d\n", filename, flags);
+
+    inode_t *inode = path_lookup(filename);
+    if (!inode && (flags & O_CREAT))
+        inode = vfs_create_regular_file(filename);
+    if (!inode) {
+        printf("[vfs] filp_open: file not found or create failed\n");
+        return NULL;
+    }
+
     file_t *file = (file_t *)kmalloc(sizeof(file_t));
     if (!file) {
         printf("[vfs] filp_open: failed to allocate file\n");
@@ -377,7 +416,9 @@ file_t *filp_open(const char *filename, int flags) {
     file->f_pos = 0;
     file->f_op = inode->i_fop;
 
-    // 调用文件系统的 open 方法
+    if ((flags & O_TRUNC) && (flags & (O_WRONLY | O_RDWR)))
+        inode->i_size = 0;
+
     if (file->f_op && file->f_op->open) {
         if (file->f_op->open(inode, file) != 0) {
             printf("[vfs] filp_open: open failed\n");
@@ -386,7 +427,13 @@ file_t *filp_open(const char *filename, int flags) {
         }
     }
 
-    printf("[vfs] filp_open: success, inode=%d\n", inode->i_ino);
+    /* ramfs_open initializes f_pos to zero; apply append after that callback. */
+    if (flags & O_APPEND) file->f_pos = inode->i_size;
+
+    /* Keep the filesystem's owning reference while this file handle is open. */
+    inode->i_nlink++;
+    printf("[vfs] filp_open: success, inode=%d, pos=%u\n",
+           inode->i_ino, (uint32_t)file->f_pos);
     return file;
 }
 
