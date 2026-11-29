@@ -12,6 +12,7 @@
 #include "qusbmonitor.h"
 #include "qsysinfo.h"
 #include "qterminal.h"
+#include "qaiassistant.h"
 #include "include/qkbdhillson_qws.h"
 #include "include/qnamespace_qt.h"
 
@@ -72,6 +73,12 @@ static void launchTerminal(void *userData) {
     createTerminalApp(g_desktop);
 }
 
+static void launchAIAssistant(void *userData) {
+    if (!g_desktop) return;
+    if (focusExistingWindow("Hillson AI Assistant")) return;
+    createAIAssistantApp(g_desktop);
+}
+
 extern "C" void usbmon_refresh(void *w);
 extern "C" void sysinfo_refresh(void *w);
 
@@ -103,6 +110,7 @@ int main(void) {
     desktop.addIcon(20, 110, "Editor",  0x004080C0, launchEditor,    nullptr);
     desktop.addIcon(20, 200, "USB Mon", 0x0040A060, launchUsbMonitor, nullptr);
     desktop.addIcon(20, 290, "SysInfo", 0x00804040, launchSysInfo,   nullptr);
+    desktop.addIcon(110, 20, "AI", 0x006050A0, launchAIAssistant, nullptr);
 
     // Auto-open Terminal as default window
     createTerminalApp(&desktop);
