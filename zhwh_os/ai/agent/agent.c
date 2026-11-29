@@ -1,4 +1,5 @@
 #include "agent.h"
+#include "../../user/libuser.h"
 
 static void read_line(char *buf, int cap)
 {
