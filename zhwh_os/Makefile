@@ -170,6 +170,10 @@ desktop:
 lvglanet:
 	+$(MAKE) -C test lvglanet.elf
 
+# Build the native Hillson OS AI Assistant user-space ELF.
+ai-agent:
+	+$(MAKE) -C ai/agent agent.elf
+
 $(TARGET): $(OBJECTS) linker/os.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 	@echo "Linked: $@"
@@ -201,10 +205,11 @@ clean:
 	+$(MAKE) -C opengl clean
 	+$(MAKE) -C Minecraft clean
 	+$(MAKE) -C test clean
+	+$(MAKE) -C ai/agent clean
 	rm -f $(OBJECTS) $(TARGET) $(RAW_TARGET) *.o *~ *.map *.iso $(OFFSETcalc) $(OFFSET_GEN) $(OFFSET_HEADER)
 	@echo "Cleaned object files and binaries"
 
-.PHONY: all desktop lvglanet graph-objects opengl-test clean help
+.PHONY: all desktop lvglanet ai-agent graph-objects opengl-test clean help
 
 help:
 	@echo "可用目标:"
