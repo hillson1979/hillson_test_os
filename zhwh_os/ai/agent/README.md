@@ -194,3 +194,34 @@ telemetry from the kernel, including:
 Those interfaces are not implemented in this phase. This phase modifies only
 `zhwh_os/ai/agent/`; it does not fabricate kernel metrics or automatically
 patch scheduler/ISR code.
+
+
+## v0.6: Hillson eBPF-Lite VM prototype
+
+This phase adds `ebpf.c/.h`, a small pointer-free bytecode interpreter that
+runs in Agent user space. It is an eBPF-inspired restricted instruction set,
+not Linux eBPF compatibility and not a kernel-attached runtime.
+
+Supported instructions: immediate move, add, bitwise AND, equality/inequality
+and greater-than conditional branches, forward unconditional branches, and
+exit. Programs are limited to 64 instructions and six 64-bit virtual
+registers. The verifier rejects unknown opcodes, invalid registers, backward
+branches, out-of-range targets, and programs without a final exit instruction.
+The interpreter also enforces an instruction execution budget.
+
+The event ABI defines scheduler switch, IRQ enter/exit, and syscall
+enter/exit records. The initial self-test feeds synthetic events to a
+filter program and verifies accept/drop behavior.
+
+Command:
+
+```text
+ebpf    Show VM capability and run the synthetic-event self-test
+```
+
+**Important boundary:** the VM currently executes inside the user-space Agent.
+It does not attach to interrupt handlers, scheduler paths, or syscall entry
+points. No kernel events are read. Kernel probe registration, a protected
+loader, maps, ring buffer, helper ABI, and kernel-to-user event transport are
+future work. JIT compilation is intentionally deferred; the first target is
+a small auditable interpreter.
