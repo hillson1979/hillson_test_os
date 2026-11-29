@@ -1,5 +1,6 @@
 #include "agent.h"
 #include "../../user/libuser.h"
+#include "toolchain.h"
 
 static void read_line(char *buffer, int capacity)
 {
@@ -82,6 +83,10 @@ int main(int argc, char **argv)
             ai_memory_show();
         } else if (ai_starts_with(line, "model")) {
             show_model_status();
+        } else if (ai_starts_with(line, "toolchain")) {
+            (void)ai_toolchain_check();
+        } else if (ai_starts_with(line, "build ")) {
+            (void)ai_toolchain_build(line + 6);
         } else if (ai_starts_with(line, "note ")) {
             if (ai_memory_append(line + 5) >= 0) {
                 printf("[AI] note saved to %s\n", AI_MEMORY_PATH);
