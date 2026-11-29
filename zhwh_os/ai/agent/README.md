@@ -115,14 +115,15 @@ Example manifest:
 ```ini
 format=ELF32
 machine=i386
-target=hillson-i386-user-v1
+host_abi=hillson-i386-user-v1
+target=i686-elf
 gcc=i686-elf-gcc
 ld=i686-elf-ld
 ```
 
 The probe uses the existing `lsdisk()` interface to trigger/check the USB
 mount, lists the tool directory, reads the GCC/LD ELF headers, and checks the
-declared compiler target. ELF machine `EM_386` describes the CPU architecture
+declared native host ABI. ELF machine `EM_386` describes the CPU architecture
 of the executable; it does not prove that the binary uses the Hillson OS
 syscall ABI or can run on the current system.
 
@@ -133,7 +134,7 @@ support required by GCC/Binutils. Storing a toolchain on USB does not by itself
 make a Linux-hosted compiler executable inside Hillson OS.
 
 Implemented: USB mount probe, directory listing, GCC/LD presence checks,
-ELF32/i386 header checks, compiler target manifest check, and command entry
+ELF32/i386 header checks, native host ABI manifest check, and command entry
 points. Not implemented: invoking GCC/LD, linking, returning compiler logs,
 or automatic repair/retry.
 
