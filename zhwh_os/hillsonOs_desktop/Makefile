@@ -47,7 +47,7 @@ QT_OBJS = $(QT_DIR)/cxx_runtime.o \
           $(QT_DIR)/qkbdhillson_qws.o
 
 # Desktop own objects
-AI_AGENT_OBJS = ../ai/agent/util.o ../ai/agent/memory.o ../ai/agent/diagnostics.o
+AI_AGENT_OBJS = ../ai/agent/util.o ../ai/agent/memory.o ../ai/agent/diagnostics.o ../ai/agent/orchestrator.o
 DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysinfo.o qterminal.o qaiassistant.o desktop.o
 
 # Reuse the native AI Agent service implementation from the user-space module.
