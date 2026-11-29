@@ -1,4 +1,4 @@
-# Hillson OS AI Assistant — Agent v0.1（中文版）
+# Hillson OS AI Assistant — Agent v0.2（中文版）
 
 [English](README.md) | **简体中文**
 
@@ -70,3 +70,41 @@ v0.1 不修改内核启动流程，也不会在系统启动时自动运行 Agent
 - 增加有界 TCP Socket 接口，以及面向 Ollama 的 HTTP / JSON 客户端。
 - 将现有 Tokenizer 和模型推理引擎接入统一的 Agent 模型接口。
 - 在执行任何生成代码或系统操作前，加入明确的用户确认和进程隔离机制。
+
+
+## v0.2：Agent 编排引擎
+
+新增 `orchestrator.h/.c`，提供固定容量、协作式任务调度：
+
+- 最多注册 8 个 Agent，每个 Agent 由名称、描述和 C 回调组成。
+- 最多保存 8 个任务，每个任务最多 8 个步骤。
+- 支持顺序工作流；每次 `ai_orch_tick()` 最多执行一个步骤。
+- 支持排队、运行、成功、失败、取消等任务状态及进度查询。
+- 不使用堆分配、不创建线程、不增加内核系统调用。
+- 由桌面主循环或调用方主动推进调度。
+
+桌面 AI Assistant 已增加以下命令：
+
+```text
+agents       列出已注册 Agent
+plan check   创建系统健康检查工作流
+tick         推进一个工作流步骤
+tasks        查看最近工作流状态
+```
+
+当前内置两个示例 Agent：`system_status` 和 `memory_check`。这证明了桌面层到调度器的原生调用链，但尚未接入 LLM 自动规划，也不执行 Shell 或模型生成代码。
+
+### 编排 API
+
+- `ai_orch_init()`：初始化调度器。
+- `ai_orch_register_agent()`：注册 Agent 回调。
+- `ai_orch_submit_plan()`：提交有界步骤计划。
+- `ai_orch_tick()`：执行一个步骤。
+- `ai_orch_get_task()` / `ai_orch_get_agent()`：查询状态。
+- `ai_orch_cancel()`：取消尚未完成的任务。
+
+Agent 回调返回 0 表示成功，非 0 表示失败。回调必须有界执行，不应阻塞等待用户输入。
+
+### 当前限制
+
+这是确定性的任务编排层，不是 LLM 规划器；计划由调用方显式提供。任务执行采用单线程协作式调度，不能抢占正在运行的回调。任务状态保存在内存中，重启后不会保留。后续再接入模型规划、工具权限策略、超时和持久化任务记录。
