@@ -1,4 +1,5 @@
 #include "agent.h"
+#include "../../user/libuser.h"
 
 int ai_get_mem_stats(struct ai_mem_stats *stats)
 {
