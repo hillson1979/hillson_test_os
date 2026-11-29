@@ -1,0 +1,29 @@
+#ifndef QAIASSISTANT_H
+#define QAIASSISTANT_H
+#include "qwidget.h"
+class QDesktop;
+class QDesktopWindow;
+QDesktopWindow *createAIAssistantApp(QDesktop *desktop);
+class QIAssistant : public QWidget {
+public:
+    QIAssistant(QWidget *parent, const char *name);
+    ~QIAssistant() override;
+    void paintEvent(QPainter *painter) override;
+    const char *className() const override { return "QIAssistant"; }
+    bool keyPressQt(int qtKey, int unicode, bool shift);
+private:
+    void append(const char *text);
+    void appendLine(const char *text);
+    void appendNumber(uint32_t value);
+    void executeCommand();
+    void showHelp();
+    void showStatus();
+    void runDiagnostics();
+    void showMemory();
+    char m_output[8192];
+    int m_outputLen;
+    char m_command[192];
+    int m_commandLen;
+    int m_scrollOffset;
+};
+#endif
