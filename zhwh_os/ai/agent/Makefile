@@ -14,7 +14,15 @@
 
 TOOLCHAIN_ROOT ?=
 CROSS_COMPILE ?=
+
+ifeq ($(strip $(CROSS_COMPILE)),)
+ifneq ($(strip $(TOOLCHAIN_ROOT)),)
+CROSS_COMPILE := i686-elf-
+endif
+endif
+
 TOOLCHAIN_BIN := $(if $(TOOLCHAIN_ROOT),$(TOOLCHAIN_ROOT)/bin/,)
+TOOLCHAIN_LINKER_PREFIX := $(if $(TOOLCHAIN_ROOT),-B$(TOOLCHAIN_BIN),)
 CC = $(TOOLCHAIN_BIN)$(CROSS_COMPILE)gcc
 LD = $(TOOLCHAIN_BIN)$(CROSS_COMPILE)ld
 HOST_ARCH ?= -m32
@@ -26,7 +34,7 @@ CFLAGS += -fno-builtin -fno-stack-protector -fno-pic -fno-pie
 CFLAGS += -mno-sse -mno-sse2 -mno-mmx -mfpmath=387
 CFLAGS += -I. -I../../user -I../../include
 
-LDFLAGS += $(HOST_ARCH) -nostdlib -static -no-pie
+LDFLAGS += $(HOST_ARCH) -nostdlib -static -no-pie $(TOOLCHAIN_LINKER_PREFIX)
 LDFLAGS += -T ../../user/ts.ld
 
 LIBGCC := $(shell $(CC) $(HOST_ARCH) -print-libgcc-file-name)
