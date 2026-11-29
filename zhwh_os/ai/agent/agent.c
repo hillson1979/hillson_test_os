@@ -4,6 +4,7 @@
 #include "selftest.h"
 #include "benchmark.h"
 #include "interrupt_test.h"
+#include "ebpf.h"
 
 static void read_line(char *buffer, int capacity)
 {
@@ -96,6 +97,9 @@ int main(int argc, char **argv)
             (void)ai_benchmark_yield();
         } else if (ai_starts_with(line, "interrupts")) {
             ai_interrupt_report();
+        } else if (ai_starts_with(line, "ebpf")) {
+            ai_ebpf_report();
+            (void)ai_ebpf_selftest();
         } else if (ai_starts_with(line, "note ")) {
             if (ai_memory_append(line + 5) >= 0) {
                 printf("[AI] note saved to %s\n", AI_MEMORY_PATH);
