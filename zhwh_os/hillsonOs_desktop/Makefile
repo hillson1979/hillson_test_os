@@ -47,14 +47,20 @@ QT_OBJS = $(QT_DIR)/cxx_runtime.o \
           $(QT_DIR)/qkbdhillson_qws.o
 
 # Desktop own objects
-DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysinfo.o qterminal.o desktop.o
+AI_AGENT_OBJS = ../ai/agent/util.o ../ai/agent/memory.o ../ai/agent/diagnostics.o
+DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysinfo.o qterminal.o qaiassistant.o desktop.o
+
+# Reuse the native AI Agent service implementation from the user-space module.
+../ai/agent/%.o: ../ai/agent/%.c ../ai/agent/agent.h
+	@echo "[CC]  $<"
+	@$(CC) $(CFLAGS) $(INCLUDES) -I../ai/agent -c $< -o $@
 
 # ============================================================
 #  Target
 # ============================================================
 all: desktop.elf
 
-desktop.elf: $(QT_OBJS) $(DESKTOP_OBJS) $(LIB_OBJS)
+desktop.elf: $(QT_OBJS) $(DESKTOP_OBJS) $(AI_AGENT_OBJS) $(LIB_OBJS)
 	@echo "[LD]  $@"
 	@$(LD) $(LDFLAGS) -o $@ $^
 	@cp desktop.elf ../iso/boot/
@@ -79,6 +85,6 @@ $(LVGL_DIR)/libgcc_compat.o: $(LVGL_DIR)/libgcc_compat.c
 
 clean:
 	@echo "Cleaning..."
-	@rm -f *.o *.elf
+	@rm -f *.o *.elf $(AI_AGENT_OBJS)
 
 .PHONY: all clean
