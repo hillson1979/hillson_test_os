@@ -376,6 +376,13 @@ bool QDesktop::handleQtKey(int qtKey, int unicode, bool shift, bool *needRender)
     if (m_focusedWindow && m_focusedWindow->content()) {
         QWidget *content = m_focusedWindow->content();
         const char *cn = content->className();
+        // Hillson AI Assistant panel
+        if (cn[0] == 'Q' && cn[1] == 'I' && cn[2] == 'A') {
+            extern bool aiassistant_qtKeyPress(void *widget, int qtKey, int unicode, bool shift);
+            aiassistant_qtKeyPress(content, qtKey, unicode, shift);
+            *needRender = true;
+            return true;
+        }
         // QTerminal (check before QTextEdit — both start with "QTe")
         if (cn[0] == 'Q' && cn[1] == 'T' && cn[2] == 'e' && cn[3] == 'r') {
             term_qtKeyPress(content, qtKey, unicode, shift);
