@@ -25,7 +25,7 @@ static int text_contains(const char *text, const char *needle)
 
     for (i = 0; text[i] != '\0'; ++i) {
         for (j = 0; needle[j] != '\0'; ++j) {
-            if (text[i + j] != needle[j]) {
+            if (text[i + j] == '\0' || text[i + j] != needle[j]) {
                 break;
             }
         }
@@ -218,7 +218,7 @@ int ai_toolchain_check(void)
 
     compatible_abi = text_contains(
         manifest,
-        "abi=hillson-i386-user-v1"
+        "target=hillson-i386-user-v1"
     );
 
     printf("[USB Toolchain] manifest: %d bytes\n", manifest_length);
