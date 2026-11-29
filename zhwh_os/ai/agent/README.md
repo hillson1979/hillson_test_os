@@ -89,3 +89,54 @@ and linker options. This is a host-side USB toolchain configuration, not yet
 native execution inside Hillson OS. Native execution requires a matching
 executable ABI, C runtime, process and filesystem interfaces, and a target
 GCC/Binutils port.
+
+
+## v0.4: USB toolchain probe (phase one)
+
+The Agent now includes `toolchain.c/.h` and exposes two commands:
+
+```text
+toolchain         Inspect the USB toolchain directory
+build <source>    Check whether the native build path can run
+```
+
+Expected package layout:
+
+```text
+/usb/toolchains/i686-elf/
+|-- TOOLCHAIN.MF
+`-- bin/
+    |-- i686-elf-gcc
+    `-- i686-elf-ld
+```
+
+Example manifest:
+
+```ini
+format=ELF32
+machine=i386
+target=hillson-i386-user-v1
+gcc=i686-elf-gcc
+ld=i686-elf-ld
+```
+
+The probe uses the existing `lsdisk()` interface to trigger/check the USB
+mount, lists the tool directory, reads the GCC/LD ELF headers, and checks the
+declared compiler target. ELF machine `EM_386` describes the CPU architecture
+of the executable; it does not prove that the binary uses the Hillson OS
+syscall ABI or can run on the current system.
+
+**GCC/LD are not launched in this phase.** The existing `spawn()` path is a
+special-purpose ELF launcher, not a general process API. The user runtime
+also lacks the complete process wait, pipe, environment, and compiler runtime
+support required by GCC/Binutils. Storing a toolchain on USB does not by itself
+make a Linux-hosted compiler executable inside Hillson OS.
+
+Implemented: USB mount probe, directory listing, GCC/LD presence checks,
+ELF32/i386 header checks, compiler target manifest check, and command entry
+points. Not implemented: invoking GCC/LD, linking, returning compiler logs,
+or automatic repair/retry.
+
+The next prerequisite is a general user-process interface (address-space
+isolation, argv/env, exit status, wait, file descriptors, and pipes), followed
+by a Hillson-target cross toolchain and matching runtime libraries.
