@@ -218,7 +218,7 @@ int ai_toolchain_check(void)
 
     compatible_abi = text_contains(
         manifest,
-        "target=hillson-i386-user-v1"
+        "host_abi=hillson-i386-user-v1"
     );
 
     printf("[USB Toolchain] manifest: %d bytes\n", manifest_length);
