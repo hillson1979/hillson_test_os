@@ -10,7 +10,7 @@ CFLAGS = $(TARGET_ARCH) -O2 -Wall -Wextra -ffreestanding -nostdlib -nostdinc \
          -I. -I../../user -I../../include
 LDFLAGS = $(TARGET_ARCH) -nostdlib -static -no-pie -T ../../user/ts.ld
 LIBGCC := $(shell $(CC) $(TARGET_ARCH) -print-libgcc-file-name)
-SOURCES = agent.c util.c memory.c diagnostics.c
+SOURCES = agent.c util.c memory.c diagnostics.c orchestrator.c
 OBJECTS = $(SOURCES:.c=.o)
 TARGET = agent.elf
 COMPAT_OBJS = ../../lvgl/string_compat.o ../../lvgl/libgcc_compat.o
