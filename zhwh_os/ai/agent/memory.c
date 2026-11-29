@@ -31,7 +31,7 @@ int ai_memory_append(const char *message)
     record[n++] = '\n';
 
     fd = open(AI_MEMORY_PATH, O_WRONLY | O_CREAT | O_APPEND);
-    if (fd < 0) {
+    if (fd == -1 || fd == 0) {
         printf("[AI] cannot open %s (fd=%d)\n", AI_MEMORY_PATH, fd);
         return -1;
     }
@@ -54,7 +54,7 @@ int ai_memory_read(char *buffer, int capacity)
     if (!buffer || capacity < 2) return -1;
     buffer[0] = '\0';
     fd = open(AI_MEMORY_PATH, O_RDONLY);
-    if (fd < 0) return -1;
+    if (fd == -1 || fd == 0) return -1;
     while (total < capacity - 1) {
         rc = read(fd, buffer + total, capacity - 1 - total);
         if (rc <= 0) break;
@@ -70,7 +70,7 @@ void ai_memory_show(void)
     char buf[256];
     int fd = open(AI_MEMORY_PATH, O_RDONLY);
     int rc;
-    if (fd < 0) {
+    if (fd == -1 || fd == 0) {
         printf("[AI] no memory file yet (%s)\n", AI_MEMORY_PATH);
         return;
     }
