@@ -2,20 +2,35 @@
 
 int ai_strlen(const char *s)
 {
-    int n = 0;
-    if (!s) return 0;
-    while (s[n]) ++n;
-    return n;
+    int length = 0;
+
+    if (s == 0) {
+        return 0;
+    }
+
+    while (s[length] != '\0') {
+        ++length;
+    }
+
+    return length;
 }
 
 int ai_starts_with(const char *s, const char *prefix)
 {
     int i = 0;
-    if (!s || !prefix) return 0;
-    while (prefix[i]) {
-        if (s[i] != prefix[i]) return 0;
+
+    if (s == 0 || prefix == 0) {
+        return 0;
+    }
+
+    while (prefix[i] != '\0') {
+        if (s[i] != prefix[i]) {
+            return 0;
+        }
+
         ++i;
     }
+
     return 1;
 }
 
