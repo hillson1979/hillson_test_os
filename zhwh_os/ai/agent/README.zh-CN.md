@@ -170,7 +170,8 @@ build <source>    检查并尝试进入构建流程（当前安全门禁会拒�
 ```ini
 format=ELF32
 machine=i386
-target=hillson-i386-user-v1
+host_abi=hillson-i386-user-v1
+target=i686-elf
 gcc=i686-elf-gcc
 ld=i686-elf-ld
 ```
