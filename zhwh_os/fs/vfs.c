@@ -365,7 +365,7 @@ static inode_t *vfs_create_regular_file(const char *filename)
     if (n == 0 || (i < len)) return NULL;
 
     if (slash < 0) {
-        parent_path[0] = '.';
+        parent_path[0] = '/';
         parent_path[1] = '\0';
     } else if (slash == 0) {
         parent_path[0] = '/';
