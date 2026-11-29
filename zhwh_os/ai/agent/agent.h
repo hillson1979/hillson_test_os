@@ -6,7 +6,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#include "../../user/libuser.h"
 
 #define AI_AGENT_VERSION "0.1.0"
 #define AI_LINE_MAX 192
