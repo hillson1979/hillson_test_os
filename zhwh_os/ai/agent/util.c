@@ -43,6 +43,7 @@ void ai_print_help(void)
     printf("  selftest          Test Agent round-robin scheduling\n");
     printf("  benchmark         Measure coarse yield throughput\n");
     printf("  interrupts        Show available IRQ telemetry\n");
+    printf("  ebpf              Show eBPF-Lite status and run VM self-test\\n");
     printf("  note <text>       Append a note to /ai_memory.log\n");
     printf("  memory            Display saved notes\n");
     printf("  model             Show inference backend status\n");
