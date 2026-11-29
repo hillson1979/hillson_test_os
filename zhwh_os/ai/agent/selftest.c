@@ -29,7 +29,7 @@ static int selftest_agent(
     return 0;
 }
 
-static int test_round_robin(void)
+static int test_round_robin_inner(void)
 {
     struct ai_orch_step plan_a[AI_SELFTEST_STEPS];
     struct ai_orch_step plan_b[AI_SELFTEST_STEPS];
@@ -39,18 +39,8 @@ static int test_round_robin(void)
     uint32_t id_b = 0;
     uint32_t i;
 
-    /*
-     * The current orchestrator is a global singleton without snapshot/restore.
-     * Refuse to reset it if another component has registered agents or tasks.
-     */
-    if (ai_orch_agent_count() != 0 || ai_orch_task_count() != 0) {
-        printf("[Self-Test] refusing to reset a non-empty orchestrator\n");
-        return -9;
-    }
-
     g_schedule_count = 0;
     g_schedule_trace[0] = '\0';
-    ai_orch_init();
 
     if (ai_orch_register_agent(
             "selftest",
@@ -115,6 +105,25 @@ static int test_round_robin(void)
     }
 
     return 0;
+}
+
+/*
+ * The orchestrator is a global singleton without snapshot/restore.
+ * Run only when empty, then reset it again so this test is repeatable.
+ */
+static int test_round_robin(void)
+{
+    int result;
+
+    if (ai_orch_agent_count() != 0 || ai_orch_task_count() != 0) {
+        printf("[Self-Test] refusing to reset a non-empty orchestrator\n");
+        return -9;
+    }
+
+    ai_orch_init();
+    result = test_round_robin_inner();
+    ai_orch_init();
+    return result;
 }
 
 int ai_selftest_run(void)
