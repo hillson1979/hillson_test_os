@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define AI_AGENT_VERSION "0.1.0"
+#define AI_AGENT_VERSION "0.5.0"
 #define AI_LINE_MAX 192
 #define AI_MEMORY_PATH "/ai_memory.log"
 
