@@ -40,6 +40,8 @@ void ai_print_help(void)
     printf("  help              Show this help\n");
     printf("  status            Show system memory status\n");
     printf("  diagnose          Run basic offline diagnostics\n");
+    printf("  selftest          Test Agent round-robin scheduling\n");
+    printf("  benchmark         Measure coarse yield throughput\n");
     printf("  note <text>       Append a note to /ai_memory.log\n");
     printf("  memory            Display saved notes\n");
     printf("  model             Show inference backend status\n");
