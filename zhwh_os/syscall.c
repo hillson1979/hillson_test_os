@@ -529,7 +529,7 @@ void syscall_dispatch(struct trapframe *tf) {
                 kbuf[copied] = '\0';
                 printf("[USER #%d] %s", write_count, kbuf);
                 tf->eax = copied;
-            } else if (fd > 2 && user_buf && len > 0) {
+            } else if (fd != 1 && fd != 2 && fd != 0 && user_buf && len > 0) {
                 /* File handles are VFS file pointers returned by SYS_OPEN.
                  * Keep bulk copies off the kernel stack and cap one write. */
                 uint32_t to_write = len < 64 * 1024 ? len : 64 * 1024;
