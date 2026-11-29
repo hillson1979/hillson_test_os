@@ -60,3 +60,32 @@ change the kernel boot path or automatically launch the Agent.
 - Add bounded TCP sockets and an HTTP/JSON client for Ollama.
 - Connect the existing tokenizer/model runner to an Agent model interface.
 - Add explicit user confirmation and process isolation before any code execution.
+
+
+## v0.3: Formatting and USB toolchain configuration
+
+The Agent directory uses a consistent C style: four-space indentation,
+K&R braces, explicit control flow, and multi-line public interfaces.
+The orchestrator exposes named error codes and uses round-robin task
+selection so an early task does not permanently starve later tasks.
+
+### USB-hosted toolchain
+
+A development host can use a cross toolchain stored on a mounted USB volume:
+
+```sh
+make TOOLCHAIN_ROOT=/mnt/usb/toolchains/i686-elf
+```
+
+Or specify compiler and linker paths directly:
+
+```sh
+make CC=/mnt/usb/toolchains/bin/i686-elf-gcc \\
+     LD=/mnt/usb/toolchains/bin/i686-elf-ld
+```
+
+The current Makefile links through the GCC driver to preserve compiler runtime
+and linker options. This is a host-side USB toolchain configuration, not yet
+native execution inside Hillson OS. Native execution requires a matching
+executable ABI, C runtime, process and filesystem interfaces, and a target
+GCC/Binutils port.
