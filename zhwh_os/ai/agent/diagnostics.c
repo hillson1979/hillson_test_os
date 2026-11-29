@@ -17,7 +17,7 @@ void ai_print_status(void)
 {
     struct ai_mem_stats stats;
     printf("\n[Hillson AI] version %s\n", AI_AGENT_VERSION);
-    printf("[Hillson AI] uptime clock: %u seconds within current minute/day clock source\n",
+    printf("[Hillson AI] system clock: %u seconds since midnight (RTC)\n",
            time_seconds());
     if (ai_get_mem_stats(&stats) == 0) {
         printf("[System] pages total=%u free=%u used=%u\n",
