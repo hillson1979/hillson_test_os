@@ -1,6 +1,6 @@
 #include "agent.h"
 
-static int ai_get_mem_stats(struct ai_mem_stats *stats)
+int ai_get_mem_stats(struct ai_mem_stats *stats)
 {
     int result;
     if (!stats) return -1;
