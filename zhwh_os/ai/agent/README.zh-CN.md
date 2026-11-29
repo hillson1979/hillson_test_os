@@ -144,3 +144,55 @@ USB 后就认为已经可以在 Hillson OS 内运行。
 调度器使用轮转游标选择任务，每次 tick 最多运行一个 Agent 回调，
 避免早期任务长期占据第一个槽位。Agent 回调必须短小且有界；
 取消操作不能抢占正在执行的同步回调。
+
+
+## v0.4：USB 工具链探测器（第一阶段）
+
+新增 `toolchain.c/.h`，并将其加入 Agent Makefile。Agent 命令行增加：
+
+```text
+toolchain         检查 USB 工具链目录
+build <source>    检查并尝试进入构建流程（当前安全门禁会拒绝执行）
+```
+
+默认目录约定：
+
+```text
+/usb/toolchains/i686-elf/
+├── TOOLCHAIN.MF
+└── bin/
+    ├── i686-elf-gcc
+    └── i686-elf-ld
+```
+
+清单示例：
+
+```ini
+format=ELF32
+machine=i386
+target=hillson-i386-user-v1
+gcc=i686-elf-gcc
+ld=i686-elf-ld
+```
+
+探测器通过现有 `lsdisk()` 触发 `/usb` 挂载检查，再列出工具目录、
+读取 GCC/LD 的 ELF 头并检查清单中的目标 ABI 标记。ELF 头中的
+`EM_386` 只说明可执行文件的 CPU 架构，不代表它使用 Hillson OS
+系统调用 ABI，也不代表当前系统可以运行它。
+
+**当前阶段不会启动 GCC/LD。** 现有 `spawn()` 是特殊用途的 ELF 启动
+路径，不是完整的通用进程管理接口；用户态也缺少完整的进程等待、
+管道、环境变量和编译器运行库支持。即使工具文件位于 USB，也不能
+据此认为编译器已经能在 Hillson OS 内执行。
+
+### 当前实现边界
+
+- 已实现：USB 挂载触发、目录扫描、GCC/LD 文件存在检查、ELF32/i386
+  文件头检查、目标 ABI 清单检查。
+- 已实现：`toolchain` 和 `build <source>` 命令入口。
+- 暂未实现：执行 GCC、执行 LD、链接目标 ELF、编译错误回传和自动重试。
+- 不会：将不兼容的 Linux 主机程序交给现有 `spawn()` 强行运行。
+
+下一步应先实现通用用户进程接口（独立地址空间、argv/env、退出码、
+wait、文件描述符与管道），再为 GCC/Binutils 建立 Hillson 目标交叉工具链
+及对应运行库。完成这些工作后，才能逐步实现 OS 内自举编译。
