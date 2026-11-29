@@ -24,7 +24,7 @@
 /**
  * @brief 简单的 realloc 实现
  */
-static void *krealloc(void *ptr, uint32_t new_size) {
+static void *krealloc(void *ptr, uint32_t old_size, uint32_t new_size) {
     if (!ptr) {
         return kmalloc(new_size);
     }
@@ -368,7 +368,7 @@ int ramfs_write(file_t *file, const char *buffer, uint32_t size) {
     uint64_t new_size = file->f_pos + size;
     if (new_size > inode->i_size) {
         // 需要扩展数据缓冲区
-        void *new_data = krealloc(inode->i_data, new_size);
+        void *new_data = krealloc(inode->i_data, inode->i_size, new_size);
         if (!new_data) {
             printf("[ramfs] write: failed to expand buffer\n");
             return -1;
