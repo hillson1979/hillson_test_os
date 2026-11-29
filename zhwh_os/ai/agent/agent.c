@@ -1,33 +1,45 @@
 #include "agent.h"
 #include "../../user/libuser.h"
 
-static void read_line(char *buf, int cap)
+static void read_line(char *buffer, int capacity)
 {
-    int n = 0;
-    int c;
-    if (!buf || cap < 2) return;
+    int length = 0;
+    int character;
+
+    if (buffer == 0 || capacity < 2) {
+        return;
+    }
+
     for (;;) {
-        c = sys_getchar();
-        if (c < 0) continue;
-        if (c == '\r' || c == '\n') {
+        character = sys_getchar();
+
+        if (character < 0) {
+            continue;
+        }
+
+        if (character == '\r' || character == '\n') {
             sys_putchar('\n');
             break;
         }
-        if (c == 8 || c == 127) {
-            if (n > 0) {
-                --n;
+
+        if (character == 8 || character == 127) {
+            if (length > 0) {
+                --length;
                 sys_putchar('\b');
                 sys_putchar(' ');
                 sys_putchar('\b');
             }
             continue;
         }
-        if (n < cap - 1 && c >= 32 && c <= 126) {
-            buf[n++] = (char)c;
-            sys_putchar((char)c);
+
+        if (length < capacity - 1
+            && character >= 32 && character <= 126) {
+            buffer[length++] = (char)character;
+            sys_putchar((char)character);
         }
     }
-    buf[n] = '\0';
+
+    buffer[length] = '\0';
 }
 
 static void show_model_status(void)
@@ -42,7 +54,7 @@ static void show_model_status(void)
 int main(int argc, char **argv)
 {
     char line[AI_LINE_MAX];
-    int i;
+
     (void)argc;
     (void)argv;
 
@@ -56,7 +68,10 @@ int main(int argc, char **argv)
         printf("\nhillson-ai> ");
         read_line(line, sizeof(line));
 
-        if (line[0] == '\0') continue;
+        if (line[0] == '\0') {
+            continue;
+        }
+
         if (ai_starts_with(line, "help")) {
             ai_print_help();
         } else if (ai_starts_with(line, "status")) {
@@ -68,15 +83,18 @@ int main(int argc, char **argv)
         } else if (ai_starts_with(line, "model")) {
             show_model_status();
         } else if (ai_starts_with(line, "note ")) {
-            if (ai_memory_append(line + 5) >= 0)
+            if (ai_memory_append(line + 5) >= 0) {
                 printf("[AI] note saved to %s\n", AI_MEMORY_PATH);
+            }
         } else if (ai_starts_with(line, "exit")) {
             printf("[AI] goodbye\n");
             break;
         } else {
             printf("[AI] unknown command. Type 'help'.\n");
         }
-        for (i = 0; i < 1; ++i) yield();
+
+        yield();
     }
+
     return 0;
 }
