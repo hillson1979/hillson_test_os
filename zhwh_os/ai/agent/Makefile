@@ -8,9 +8,8 @@
 #   make CC=/mnt/usb/toolchains/bin/i686-elf-gcc LD=/mnt/usb/toolchains/bin/i686-elf-ld
 #
 # TOOLCHAIN_ROOT is a directory containing bin/<prefix>gcc and bin/<prefix>ld.
-# For a Linux-hosted cross toolchain, the USB must be mounted by the host
-# build environment. A Linux GCC executable is not automatically runnable
-# by the current Hillson OS kernel.
+# A Linux-hosted cross toolchain is invoked by the host build environment;
+# it is not automatically executable inside the current Hillson OS kernel.
 
 TOOLCHAIN_ROOT ?=
 CROSS_COMPILE ?=
@@ -38,7 +37,7 @@ LDFLAGS += $(HOST_ARCH) -nostdlib -static -no-pie $(TOOLCHAIN_LINKER_PREFIX)
 LDFLAGS += -T ../../user/ts.ld
 
 LIBGCC := $(shell $(CC) $(HOST_ARCH) -print-libgcc-file-name)
-SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c
+SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c selftest.c benchmark.c
 OBJECTS := $(SOURCES:.c=.o)
 TARGET := agent.elf
 COMPAT_OBJS := ../../lvgl/string_compat.o ../../lvgl/libgcc_compat.o
@@ -67,7 +66,7 @@ libuser_agent.o: ../../user/libuser.c ../../user/libuser.h
 ../../lvgl/libgcc_compat.o: ../../lvgl/libgcc_compat.c
 	$(CC) $(CFLAGS) -I../../include -c $< -o $@
 
-%.o: %.c agent.h orchestrator.h toolchain.h
+%.o: %.c agent.h orchestrator.h toolchain.h selftest.h benchmark.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
