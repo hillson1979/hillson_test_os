@@ -1,4 +1,5 @@
 #include "agent.h"
+#include "../../user/libuser.h"
 
 static int append_u32(char *dst, uint32_t value)
 {
