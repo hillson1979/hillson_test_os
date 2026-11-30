@@ -44,11 +44,11 @@ public:
     void toggleMaximize(int desktopWidth, int desktopHeight, int taskbarHeight);
 
     // Title-bar control areas (local coordinates)
-    int closeX() const { return m_w - 24; }
-    int maximizeX() const { return m_w - 46; }
-    int minimizeX() const { return m_w - 68; }
-    int closeY() const { return 2; }
-    int closeW() const { return 20; }
+    int closeX() const { return m_w - 26; }
+    int maximizeX() const { return m_w - 52; }
+    int minimizeX() const { return m_w - 78; }
+    int closeY() const { return 3; }
+    int closeW() const { return 22; }
     int closeH() const { return 18; }
 
     static const int TITLE_H = 22;

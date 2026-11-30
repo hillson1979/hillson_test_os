@@ -109,7 +109,7 @@ int main(void) {
     desktop.addIcon(20, 20,  "Term",    0x0040A0A0, launchTerminal,   nullptr);
     desktop.addIcon(20, 110, "Editor",  0x004080C0, launchEditor,    nullptr);
     desktop.addIcon(20, 200, "USB Mon", 0x0040A060, launchUsbMonitor, nullptr);
-    desktop.addIcon(20, 290, "SysInfo", 0x00804040, launchSysInfo,   nullptr);
+    desktop.addIcon(20, 290, "SysInfo", 0x00804040, launchSysInfo, nullptr);
     desktop.addIcon(110, 20, "AI", 0x006050A0, launchAIAssistant, nullptr);
 
     // Auto-open Terminal as default window
@@ -207,9 +207,11 @@ int main(void) {
                 needRender = true;
             }
 
-            // Draw new cursor
-            drawCursor(mx, my);
-            lcx = mx; lcy = my;
+            if (!desktop.isDragging() && !needRender) {
+                // Cursor-only motion: update the cursor without repainting the desktop.
+                drawCursor(mx, my);
+                lcx = mx; lcy = my;
+            }
         }
 
         // Read keyboard via Qt/Embedded handler
@@ -273,12 +275,13 @@ int main(void) {
                     if (mx < 0) mx = 0; if (my < 0) my = 0;
                     if (mx >= (int)fb.width) mx = fb.width - 1;
                     if (my >= (int)fb.height) my = fb.height - 1;
-                    restoreCursorBg();
-                    drawCursor(mx, my);
-                    lcx = mx; lcy = my;
                     if (desktop.isDragging()) {
                         desktop.updateDrag(mx, my);
                         needRender = true;
+                    } else {
+                        restoreCursorBg();
+                        drawCursor(mx, my);
+                        lcx = mx; lcy = my;
                     }
                     continue;
                 }
@@ -329,17 +332,12 @@ int main(void) {
             drawCursor(mx, my);
             lcx = mx; lcy = my;
         } else if (keyboardWindowRender) {
-            /* Typing changes only the focused application. Redrawing the
-             * full desktop clears and repaints the framebuffer every key and
-             * is the source of the visible keyboard flicker. */
+            // Restore the cursor before repaint so its saved background cannot
+            // later overwrite newly drawn window pixels.
             restoreCursorBg();
             QDesktopWindow *fw = desktop.focusedWindow();
-            if (fw && fw->isVisible()) {
-                painter.setClipRect(fw->x(), fw->y(),
-                                    fw->width(), fw->height());
+            if (fw && fw->isVisible())
                 fw->render(&painter);
-                painter.clearClip();
-            }
             drawCursor(mx, my);
             lcx = mx; lcy = my;
         }

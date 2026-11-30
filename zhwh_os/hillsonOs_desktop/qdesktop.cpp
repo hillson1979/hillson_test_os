@@ -58,7 +58,9 @@ QDesktopWindow *QDesktop::addWindow(const char *title, QWidget *content, int w, 
     if (wx < 0) wx = 0;
     if (wy < 0) wy = 0;
 
-    QDesktopWindow *win = new QDesktopWindow(this, "window", title);
+    // Windows are painted explicitly in QDesktop::paintEvent to keep them
+    // below the taskbar; do not also add them to QWidget's child paint walk.
+    QDesktopWindow *win = new QDesktopWindow(nullptr, "window", title);
     win->setGeometry(wx, wy, w, h);
     win->setContent(content);
 

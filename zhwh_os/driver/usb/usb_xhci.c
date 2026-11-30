@@ -263,19 +263,16 @@ void xhci_beep(int count, int on_ms, int off_ms)
     }
 }
 
-/* Liveness beacon drawn directly into the VBE framebuffer (mapped at
- * 0xF0000000): a small block in the top-left corner alternates colour
- * while the xHCI poll loop is alive, visible even when the desktop UI
- * is frozen. */
+/* xHCI boot-stage marker drawn directly into the VBE framebuffer. */
 extern uint32_t vbe_get_framebuffer(void);
 extern void vbe_get_resolution(uint16_t *width, uint16_t *height);
 extern uint8_t vbe_get_bpp(void);
 extern uint16_t vbe_get_pitch(void);
 
 /* Boot-progress marker drawn directly into the VBE framebuffer (mapped
- * at 0xF0000000): a large 7-segment stage number in the top-left corner.
- * If the kernel hangs, the number keeps showing the last stage. The
- * digit brightness toggles every 4096 poll iterations (liveness blink). */
+ * at 0xF0000000): a large 7-segment stage number in the top-right corner.
+ * It is redrawn only when the stage changes, so the poll loop does not
+ * repeatedly erase desktop pixels. */
 static int xhci_fb_stage = 0;
 
 void xhci_fb_set_stage(int stage)
@@ -329,9 +326,8 @@ static void xhci_fb_heartbeat(uint32_t tick)
     uint16_t pitch = vbe_get_pitch();
     volatile uint8_t *fb = (volatile uint8_t *)0xF0000000u;
     static int logged = 0;
+    static int last_drawn_stage = -1;
     int stage;
-
-    (void)tick;
 
     if (!logged) {
         logged = 1;
@@ -347,25 +343,22 @@ static void xhci_fb_heartbeat(uint32_t tick)
         volatile uint32_t *p = (volatile uint32_t *)fb;
         uint32_t pitch_px = pitch / 4u;
         uint32_t c = ((tick >> 12) & 1u) ? 0x00F0F0F0u : 0x00A0A0A0u;
-        int phase;
 
-        /* Top-left: boot stage (0-14 etc.). */
-        stage = xhci_fb_stage;
-        if (stage < 0)
-            stage = 0;
-        if (stage > 99)
-            stage = 99;
-        xhci_fb_fill_rect(p, pitch_px, 4, 4, 112, 86, 0x00101010u);
-        xhci_fb_draw_digit(p, pitch_px, 12, 12, stage / 10, c);
-        xhci_fb_draw_digit(p, pitch_px, 60, 12, stage % 10, c);
-
-        /* Top-right: live poll counter (mod 100). A changing number
-         * proves the poll loop is running; frozen means it is dead. */
-        phase = (int)(poll_heartbeat % 100u);
-        xhci_fb_fill_rect(p, pitch_px, (uint32_t)w - 116u, 4, 112, 86,
-                          0x00101010u);
-        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 108u, 12, phase / 10, c);
-        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 60u, 12, phase % 10, c);
+        /* Top-right: boot stage (0-14 etc.). Keep one diagnostic number. */
+    stage = xhci_fb_stage;
+    if (stage < 0)
+        stage = 0;
+    if (stage > 99)
+        stage = 99;
+    /* Do not erase/repaint over the desktop on every xHCI poll iteration. */
+    if (stage == last_drawn_stage)
+        return;
+    last_drawn_stage = stage;
+    (void)tick;
+    xhci_fb_fill_rect(p, pitch_px, (uint32_t)w - 116u, 4, 112, 86,
+                      0x00101010u);
+        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 108u, 12, stage / 10, c);
+        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 60u, 12, stage % 10, c);
     }
 }
 /* One eject attempt per boot for the AIC8800DC virtual CD-ROM, so a chip

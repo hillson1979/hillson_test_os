@@ -21,12 +21,17 @@ QDesktopWindow::QDesktopWindow(QWidget *parent, const char *name, const char *ti
 }
 
 QDesktopWindow::~QDesktopWindow() {
+    // Content is rendered explicitly inside the window's clipped client area,
+    // so keep it out of QObject's automatic child render walk.
+    delete m_content;
     delete[] m_title;
 }
 
 void QDesktopWindow::setContent(QWidget *content) {
+    if (m_content == content) return;
+    delete m_content;
     m_content = content;
-    if (m_content) m_content->setParent(this);
+    if (m_content) m_content->setParent(nullptr);
 }
 
 void QDesktopWindow::setTitle(const char *title) {
@@ -64,14 +69,14 @@ QDesktopWindow::HitZone QDesktopWindow::hitTest(int px, int py) const {
         return HIT_NONE;
 
     // Close button
-    if (lx >= closeX() && lx <= closeX() + closeW() &&
-        ly >= closeY() && ly <= closeY() + closeH())
+    if (lx >= closeX() && lx < closeX() + closeW() &&
+        ly >= closeY() && ly < closeY() + closeH())
         return HIT_CLOSE;
-    if (lx >= maximizeX() && lx <= maximizeX() + closeW() &&
-        ly >= closeY() && ly <= closeY() + closeH())
+    if (lx >= maximizeX() && lx < maximizeX() + closeW() &&
+        ly >= closeY() && ly < closeY() + closeH())
         return HIT_MAXIMIZE;
-    if (lx >= minimizeX() && lx <= minimizeX() + closeW() &&
-        ly >= closeY() && ly <= closeY() + closeH())
+    if (lx >= minimizeX() && lx < minimizeX() + closeW() &&
+        ly >= closeY() && ly < closeY() + closeH())
         return HIT_MINIMIZE;
 
     // Title bar
@@ -129,9 +134,12 @@ void QDesktopWindow::paintEvent(QPainter *painter) {
     painter->setColor(0x00C42B1C);
     painter->fillRect(cx, cy, closeW(), closeH());
     painter->setColor(COLOR_WHITE);
-    painter->drawText(mnx + 6, cy + 3, "-");
-    painter->drawText(mxx + 6, cy + 3, m_maximized ? "+" : "[]");
-    painter->drawText(cx + 5, cy + 3, "X");
+    painter->fillRect(mnx + 5, cy + 12, 10, 2);
+    painter->drawRect(mxx + 5, cy + 4, 10, 9);
+    if (m_maximized)
+        painter->drawRect(mxx + 7, cy + 2, 10, 9);
+    painter->drawLine(cx + 6, cy + 5, cx + 14, cy + 13);
+    painter->drawLine(cx + 14, cy + 5, cx + 6, cy + 13);
 
     // Border
     uint32_t borderColor = m_focused ? 0x004080FF : 0x00606060;
