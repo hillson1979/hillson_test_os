@@ -156,7 +156,7 @@ def create_fat32_image(image_path, model_path):
         f.write(dir_entry)
 
         log_entry = bytearray(32)
-        log_entry[0:11] = b'USB_AI  LOG'
+        log_entry[0:11] = b'USB     LOG'
         log_entry[11] = 0x20
         struct.pack_into('<H', log_entry, 20, (log_first_cluster >> 16) & 0xFFFF)
         struct.pack_into('<H', log_entry, 26, log_first_cluster & 0xFFFF)
@@ -187,7 +187,7 @@ def create_fat32_image(image_path, model_path):
     print(f"Done! Created {image_path}")
     print(f"  Model: {model_name} ({model_size} bytes)")
     print(f"  First cluster: 3")
-    print(f"  AI log: USB_AI.LOG ({log_size} bytes, cluster {log_first_cluster})")
+    print(f"  AI log: USB.log ({log_size} bytes, cluster {log_first_cluster})")
     print(f"  Root dir: cluster 2")
 
 

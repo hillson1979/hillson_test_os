@@ -26,4 +26,7 @@ private:
     int m_commandLen;
     int m_scrollOffset;
 };
+
+extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,
+                                        int unicode, bool shift);
 #endif

@@ -33,6 +33,8 @@ static uint32_t graph_trace_clock(void)
 #define SYS_USB_LOG_PAGE 90
 #define SYS_USB_STATUS 85
 #define SYS_USB_LOG_DISPLAY 86
+#define SYS_AI_LOG_APPEND 91
+#define SYS_AI_LOG_SAVE 92
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
 #define SYS_GRAPH_PRESENT 88
 
@@ -241,7 +243,7 @@ void do_exit(int code) {
         extern int console_get_len(void);
         int log_len = console_get_len();
         if (log_len > 65536) log_len = 65536;
-        int log_ret = fat32_overwrite_file("/usb/USB_AI.LOG",
+        int log_ret = fat32_overwrite_file("/usb/USB.log",
                                            (const char *)console_get_buf(),
                                            (uint32_t)log_len);
         printf("[do_exit] USB AI log save %s (%d bytes)\n",
@@ -2927,6 +2929,38 @@ void syscall_dispatch(struct trapframe *tf) {
                 usb_printk("usb log save result=%d mount=%d\n",
                            tf->eax, vfs_mount_active("/usb"));
             }
+            break;
+        }
+        case SYS_AI_LOG_APPEND: {
+            const char *user_text = (const char *)arg1;
+            uint32_t length = arg2;
+            if (!user_text || length == 0 || length > 512) {
+                tf->eax = -1;
+                break;
+            }
+            char text[512];
+            if (copy_from_user(text, user_text, length) != 0) {
+                tf->eax = -1;
+                break;
+            }
+            extern void ai_log_write(const char *, int);
+            ai_log_write(text, (int)length);
+            tf->eax = (int)length;
+            break;
+        }
+        case SYS_AI_LOG_SAVE: {
+            extern int fat32_save_ai_log(void);
+            extern int vfs_mount_active(const char *mount_path);
+            extern int xhci_wait_for_msc_mount(unsigned int timeout_ms);
+            if (!vfs_mount_active("/usb"))
+                (void)xhci_wait_for_msc_mount(3000);
+            if (!vfs_mount_active("/usb")) {
+                tf->eax = -1;
+                break;
+            }
+            tf->eax = fat32_save_ai_log();
+            printf("[syscall] AI log save %s to /usb/AI.log\n",
+                   tf->eax == 0 ? "OK" : "failed");
             break;
         }
         case SYS_USB_STATUS: {

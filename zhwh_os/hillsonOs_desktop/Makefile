@@ -47,13 +47,15 @@ QT_OBJS = $(QT_DIR)/cxx_runtime.o \
           $(QT_DIR)/qkbdhillson_qws.o
 
 # Desktop own objects
-AI_AGENT_OBJS = ../ai/agent/util.o ../ai/agent/memory.o ../ai/agent/diagnostics.o ../ai/agent/orchestrator.o
+AI_AGENT_OBJS = ../ai/agent/build/util.o ../ai/agent/build/memory.o \
+	../ai/agent/build/diagnostics.o ../ai/agent/build/orchestrator.o
 DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysinfo.o qterminal.o qaiassistant.o desktop.o
 
 # Reuse the native AI Agent service implementation from the user-space module.
-../ai/agent/%.o: ../ai/agent/%.c ../ai/agent/agent.h
+../ai/agent/build/%.o: ../ai/agent/src/%.c ../ai/agent/include/agent.h
 	@echo "[CC]  $<"
-	@$(CC) $(CFLAGS) $(INCLUDES) -I../ai/agent -c $< -o $@
+	@mkdir -p ../ai/agent/build
+	@$(CC) $(CFLAGS) $(INCLUDES) -I../ai/agent/include -c $< -o $@
 
 # ============================================================
 #  Target
@@ -81,7 +83,7 @@ $(LVGL_DIR)/string_compat.o: $(LVGL_DIR)/string_compat.c
 
 $(LVGL_DIR)/libgcc_compat.o: $(LVGL_DIR)/libgcc_compat.c
 	@echo "[CC]  $<"
-	@$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+	@$(CC) $(CFLAGS) $(INCLUDES) -I$(INC_DIR)/lvgl -c $< -o $@
 
 clean:
 	@echo "Cleaning..."

@@ -50,7 +50,7 @@ static void read_line(char *buffer, int capacity)
 static void show_model_status(void)
 {
     printf("\n[Model Adapter]\n");
-    printf("  Existing inference engine: ../infer.c + transformer.c\n");
+    printf("  Existing inference engine: ../inference/infer.c + transformer.c\n");
     printf("  Agent-to-model bridge: not connected in v0.1\n");
     printf("  Remote Ollama: requires a TCP/HTTP socket API; current user API\n");
     printf("                 exposes UDP helpers only. No false success is reported.\n");

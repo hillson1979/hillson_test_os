@@ -123,7 +123,7 @@ OFFSET_GEN = gen_asm_offsets
 OFFSET_HEADER = task_offsets.s
 
 # 默认目标（依赖自动生成的偏移量文件）
-all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop lvglanet
+all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop ai-probe
 
 opengl-test:
 	+$(MAKE) -C opengl gl_test.elf
@@ -166,13 +166,20 @@ gen-offsets: $(OFFSET_HEADER)
 desktop:
 	+$(MAKE) -C hillsonOs_desktop
 
-# Build the LVGL user-space desktop test application.
+# Optional LVGL user-space test application; excluded from the default build.
 lvglanet:
 	+$(MAKE) -C test lvglanet.elf
 
 # Build the native Hillson OS AI Assistant user-space ELF.
 ai-agent:
 	+$(MAKE) -C ai/agent agent.elf
+
+ai-inference:
+	+$(MAKE) -C ai/inference ai.elf
+
+# Build the post-boot GGUF USB I/O probe. The model stays on the USB volume.
+ai-probe:
+	+$(MAKE) -C ai/probe gguf_probe.elf
 
 $(TARGET): $(OBJECTS) linker/os.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
@@ -206,10 +213,11 @@ clean:
 	+$(MAKE) -C Minecraft clean
 	+$(MAKE) -C test clean
 	+$(MAKE) -C ai/agent clean
+	+$(MAKE) -C ai/probe clean
 	rm -f $(OBJECTS) $(TARGET) $(RAW_TARGET) *.o *~ *.map *.iso $(OFFSETcalc) $(OFFSET_GEN) $(OFFSET_HEADER)
 	@echo "Cleaned object files and binaries"
 
-.PHONY: all desktop lvglanet ai-agent graph-objects opengl-test clean help
+.PHONY: all desktop lvglanet ai-agent ai-inference ai-probe graph-objects opengl-test clean help
 
 help:
 	@echo "可用目标:"
@@ -217,6 +225,8 @@ help:
 	@echo "  kernel.bin  - 编译ELF内核文件"
 	@echo "  kernel.raw  - 生成原始二进制文件"
 	@echo "  gen-offsets - 生成 task_offsets.s (汇编偏移量常量)"
+	@echo "  ai-inference - 编译独立用户态 AI 推理程序"
+	@echo "  ai-probe    - 编译启动后检查 USB GGUF 的用户态程序"
 	@echo "  calc-offset - 计算 task_t 结构体偏移量 (调试用)"
 	@echo "  clean       - 清理对象文件"
 	@echo "  help        - 显示此帮助信息"

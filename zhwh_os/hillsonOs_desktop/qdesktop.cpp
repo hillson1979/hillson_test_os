@@ -3,6 +3,7 @@
  * @brief QDesktop — root desktop widget implementation
  */
 #include "qdesktop.h"
+#include "qaiassistant.h"
 #include "qpainter.h"
 
 extern "C" void term_keyPress(void *w, int sc, bool sh);
@@ -378,7 +379,6 @@ bool QDesktop::handleQtKey(int qtKey, int unicode, bool shift, bool *needRender)
         const char *cn = content->className();
         // Hillson AI Assistant panel
         if (cn[0] == 'Q' && cn[1] == 'I' && cn[2] == 'A') {
-            extern bool aiassistant_qtKeyPress(void *widget, int qtKey, int unicode, bool shift);
             aiassistant_qtKeyPress(content, qtKey, unicode, shift);
             *needRender = true;
             return true;

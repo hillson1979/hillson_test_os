@@ -20,6 +20,10 @@ static char  rtl8188_buf[USB_LOG_SZ];
 static int   rtl8188_w = 0;
 static char  aic8800dc_buf[USB_LOG_SZ];
 static int   aic8800dc_w = 0;
+static char  ai_buf[USB_LOG_SZ];
+static int   ai_w = 0;
+static char  ai_snap[USB_LOG_SZ];
+static int   ai_snap_len = 0;
 static int   usb_log_filter = USB_LOG_FILTER_ALL;
 /* Keep USB probe diagnostics visible on the serial console while drivers
  * such as RTL8188EUS are being brought up. */
@@ -87,6 +91,27 @@ void usb_log_set_filter(int filter) {
     usb_log_filter = filter;
 }
 int usb_log_get_filter(void) { return usb_log_filter; }
+
+void ai_log_write(const char *text, int length)
+{
+    if (!text || length <= 0)
+        return;
+    for (int i = 0; i < length; i++)
+        ai_buf[ai_w++ % USB_LOG_SZ] = text[i];
+}
+
+void ai_log_snapshot(void)
+{
+    int total = ai_w < USB_LOG_SZ ? ai_w : USB_LOG_SZ;
+    int start = ai_w < USB_LOG_SZ ? 0 : ai_w % USB_LOG_SZ;
+    ai_snap_len = total < USB_LOG_SZ ? total : USB_LOG_SZ - 1;
+    for (int i = 0; i < ai_snap_len; i++)
+        ai_snap[i] = ai_buf[(start + i) % USB_LOG_SZ];
+    ai_snap[ai_snap_len] = '\0';
+}
+
+void *ai_log_get_buf(void) { return ai_snap; }
+int ai_log_get_size(void) { return ai_snap_len; }
 
 net_device_t *usb_net_dev = NULL;
 void usb_printk_set_dev(net_device_t *d) {

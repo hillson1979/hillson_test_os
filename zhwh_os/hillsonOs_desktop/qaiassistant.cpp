@@ -2,8 +2,8 @@
 #include "qdesktop.h"
 #include "qdesktopwindow.h"
 #include "qpainter.h"
-#include "../ai/agent/agent.h"
-#include "../ai/agent/orchestrator.h"
+#include "../ai/agent/include/agent.h"
+#include "../ai/agent/include/orchestrator.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {

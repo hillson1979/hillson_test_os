@@ -31,17 +31,16 @@ CFLAGS += $(HOST_ARCH) -O2 -Wall -Wextra -Werror
 CFLAGS += -ffreestanding -nostdlib -nostdinc
 CFLAGS += -fno-builtin -fno-stack-protector -fno-pic -fno-pie
 CFLAGS += -mno-sse -mno-sse2 -mno-mmx -mfpmath=387
-CFLAGS += -I. -I../../user -I../../include
+CFLAGS += -Iinclude -I../../user -I../../include
 
 LDFLAGS += $(HOST_ARCH) -nostdlib -static -no-pie $(TOOLCHAIN_LINKER_PREFIX)
 LDFLAGS += -T ../../user/ts.ld
 
 LIBGCC := $(shell $(CC) $(HOST_ARCH) -print-libgcc-file-name)
 SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c selftest.c benchmark.c interrupt_test.c ebpf.c
-OBJECTS := $(SOURCES:.c=.o)
+OBJECTS := $(addprefix build/,$(SOURCES:.c=.o))
 TARGET := agent.elf
-COMPAT_OBJS := ../../lvgl/string_compat.o ../../lvgl/libgcc_compat.o
-USERLIB := libuser_agent.o $(COMPAT_OBJS)
+USERLIB := build/libuser_agent.o
 
 .PHONY: all clean toolchain-info
 all: $(TARGET)
@@ -57,17 +56,14 @@ $(TARGET): $(OBJECTS) $(USERLIB) ../../user/ts.ld
 	@mkdir -p ../../iso/boot
 	cp $@ ../../iso/boot/
 
-libuser_agent.o: ../../user/libuser.c ../../user/libuser.h
+build/libuser_agent.o: ../../user/libuser.c ../../user/libuser.h | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
-../../lvgl/string_compat.o: ../../lvgl/string_compat.c
-	$(CC) $(CFLAGS) -I../../include -c $< -o $@
-
-../../lvgl/libgcc_compat.o: ../../lvgl/libgcc_compat.c
-	$(CC) $(CFLAGS) -I../../include -c $< -o $@
-
-%.o: %.c agent.h orchestrator.h toolchain.h selftest.h benchmark.h interrupt_test.h ebpf.h
+build/%.o: src/%.c $(wildcard include/*.h) | build
 	$(CC) $(CFLAGS) -c $< -o $@
+
+build:
+	mkdir -p $@
 
 clean:
-	rm -f $(OBJECTS) libuser_agent.o $(TARGET) agent.map $(COMPAT_OBJS)
+	rm -f $(OBJECTS) $(USERLIB) $(TARGET) agent.map

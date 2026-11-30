@@ -225,7 +225,7 @@ int fat32_save_log(void)
 
         /* Avoid repeated failed WRITE attempts: create/extend once, then
          * perform exactly one overwrite. */
-        int ret = fat32_ensure_file("/usb/USB_AI.LOG", (uint32_t)len);
+        int ret = fat32_ensure_file("/usb/USB.log", (uint32_t)len);
         if (ret < 0) {
             kernel_usb_error_line("fat32 save", "ensure failed");
             usb_printk("fat32_save_log: ensure failed ret=%d len=%d\n",
@@ -236,7 +236,7 @@ int fat32_save_log(void)
         }
 
         kernel_usb_msc_status_line("fat32 save", "ensure ok write");
-        ret = fat32_overwrite_file("/usb/USB_AI.LOG", (const char *)snapshot,
+        ret = fat32_overwrite_file("/usb/USB.log", (const char *)snapshot,
                                    (uint32_t)len);
         if (ret < 0)
             kernel_usb_error_line("fat32 save", "overwrite failed");
@@ -247,6 +247,30 @@ int fat32_save_log(void)
         kfree(snapshot);
         return ret;
     }
+}
+
+/* Save the dedicated AI runtime ring to its own file on the USB volume. */
+int fat32_save_ai_log(void)
+{
+    extern void ai_log_snapshot(void);
+    extern void *ai_log_get_buf(void);
+    extern int ai_log_get_size(void);
+    ai_log_snapshot();
+    char *buf = (char *)ai_log_get_buf();
+    int len = ai_log_get_size();
+    if (!buf || len <= 0)
+        return -1;
+
+    char *snapshot = (char *)kmalloc((size_t)len);
+    if (!snapshot)
+        return -1;
+    memcpy(snapshot, buf, (size_t)len);
+
+    int ret = fat32_ensure_file("/usb/AI.log", (uint32_t)len);
+    if (ret == 0)
+        ret = fat32_overwrite_file("/usb/AI.log", snapshot, (uint32_t)len);
+    kfree(snapshot);
+    return ret;
 }
 
 

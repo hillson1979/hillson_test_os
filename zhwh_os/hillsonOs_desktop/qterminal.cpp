@@ -210,7 +210,8 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  usb init      - show USB init state (kernel-managed)\n");
         appendOutput("  usb log       - show USB driver log\n");
         appendOutput("  usb log display on|off - control USB log desktop output\n");
-        appendOutput("  usb log save  - save console log to /usb/USB_AI.LOG\n");
+        appendOutput("  usb log save  - save USB driver log to /usb/USB.log\n");
+        appendOutput("  ai log save   - save AI runtime log to /usb/AI.log\n");
         appendOutput("  usb status    - show asynchronous USB state\n");
         appendOutput("  net.if  - ifconfig\n");
         appendOutput("  net.up        - bring interface up\n");
@@ -375,7 +376,7 @@ void QTerminal::runBuiltin(const char *cmd) {
             if (p[0]=='s' && p[1]=='a' && p[2]=='v' && p[3]=='e' && p[4]==0) {
                 int ret;
                 __asm__ volatile("int $0x80":"=a"(ret):"a"(84):"memory");
-                appendOutput(ret == 0 ? "Saved to /usb/USB_AI.LOG\n" :
+                appendOutput(ret == 0 ? "Saved to /usb/USB.log\n" :
                                         "Save failed: USB disk/file is not ready.\n");
             } else {
                 m_usbLogOffset = 0;
@@ -400,6 +401,20 @@ void QTerminal::runBuiltin(const char *cmd) {
             return;
         }
         appendOutput("Usage: usb init | usb status | usb log | usb log save\n");
+        return;
+    }
+    if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' && cmd[3]=='l' &&
+        cmd[4]=='o' && cmd[5]=='g') {
+        const char *p = cmd + 6;
+        while (*p == ' ') p++;
+        if (p[0]=='s' && p[1]=='a' && p[2]=='v' && p[3]=='e' && p[4]==0) {
+            int ret;
+            __asm__ volatile("int $0x80" : "=a"(ret) : "a"(92) : "memory");
+            appendOutput(ret == 0 ? "Saved AI log to /usb/AI.log\n" :
+                                    "AI log save failed: no log or USB disk not ready.\n");
+        } else {
+            appendOutput("Usage: ai log save\n");
+        }
         return;
     }
     if (cmd[0]=='u' && cmd[1]=='s' && cmd[2]=='b' && cmd[3]==0) {

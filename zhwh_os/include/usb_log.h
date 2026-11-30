@@ -15,4 +15,8 @@ enum usb_log_filter {
 };
 void usb_log_set_filter(int filter);
 int  usb_log_get_filter(void);
+void ai_log_write(const char *text, int length);
+void ai_log_snapshot(void);
+void *ai_log_get_buf(void);
+int  ai_log_get_size(void);
 #endif
