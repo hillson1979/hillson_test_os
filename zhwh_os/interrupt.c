@@ -33,35 +33,35 @@ tvinit(void)
     if(i==36){
         printf("[tvinit] IRQ36 gate: offset=0x%x, seg=0x%x, type=%d, dpl=%d, p=%d\n",
                (uint32_t)vectors[36], SEG_KCODE<<3,idt[36].type, idt[36].dpl, idt[36].p);
-        // 🔥 移除 sti() - 在IDT初始化期间启用中断会导致系统崩溃
+        // ðŸ”¥ ç§»é™¤ sti() - åœ¨IDTåˆå§‹åŒ–æœŸé—´å¯ç”¨ä¸­æ–­ä¼šå¯¼è‡´ç³»ç»Ÿå´©æºƒ
     }
   }
   // 
 
-  // 🔥🔥 详细调试：在使用 vectors[T_SYSCALL] 之前检查其�?
+  // ðŸ”¥ðŸ”¥ è¯¦ç»†è°ƒè¯•ï¼šåœ¨ä½¿ç”¨ vectors[T_SYSCALL] ä¹‹å‰æ£€æŸ¥å…¶å€?
   printf("[tvinit] Debug before SETGATE:\n");
   printf("  vectors base address=0x%x\n", (uint32_t)vectors);
   printf("  vectors[T_SYSCALL] addr=0x%x (direct)\n", (uint32_t)(&vectors[T_SYSCALL]));
   printf("  vectors[T_SYSCALL] value=0x%x (direct)\n", vectors[T_SYSCALL]);
 
-  // 使用临时变量存储 vectors[T_SYSCALL] 的�?
+  // ä½¿ç”¨ä¸´æ—¶å˜é‡å­˜å‚¨ vectors[T_SYSCALL] çš„å€?
   uint32_t tmp_vector = vectors[T_SYSCALL];//vectors[T_SYSCALL];
   printf("  tmp_vector stored as=0x%x\n", tmp_vector);
 
-  // 设置系统调用�?
+  // è®¾ç½®ç³»ç»Ÿè°ƒç”¨é—?
   SETGATE(idt[T_SYSCALL], 1, SEG_KCODE<<3, tmp_vector, DPL_USER);
 
-  // 调试：打印系统调用门的设�?
+  // è°ƒè¯•ï¼šæ‰“å°ç³»ç»Ÿè°ƒç”¨é—¨çš„è®¾ç½?
   printf("[tvinit] System call gate (IDT[%d]):\n", T_SYSCALL);
   printf("  offset=0x%x, seg=0x%x, type=%d, dpl=%d, present=%d\n",
          tmp_vector, SEG_KCODE<<3,
          idt[T_SYSCALL].type, idt[T_SYSCALL].dpl, idt[T_SYSCALL].p);
   printf("  vector128 address=0x%x (tmp variable)\n", tmp_vector);
 
-  // 🔥 再次检�?vectors[T_SYSCALL] 的�?
+  // ðŸ”¥ å†æ¬¡æ£€æŸ?vectors[T_SYSCALL] çš„å€?
   printf("[tvinit] After SETGATE - vectors[T_SYSCALL]=0x%x\n", vectors[T_SYSCALL]);
 
-  // 🔥 诊断：打印关�?IDT 项（Trap 13, Trap 19, IRQ 0�?
+  // ðŸ”¥ è¯Šæ–­ï¼šæ‰“å°å…³é”?IDT é¡¹ï¼ˆTrap 13, Trap 19, IRQ 0ï¼?
   printf("[tvinit] Trap 13 (GP Fault): offset=0x%x, seg=0x%x, type=%d, dpl=%d, p=%d\n",
          (uint32_t)vectors[13], SEG_KCODE<<3, idt[13].type, idt[13].dpl, idt[13].p);
   printf("[tvinit] Trap 19 (SIMD): offset=0x%x, seg=0x%x, type=%d, dpl=%d, p=%d\n",
@@ -80,18 +80,18 @@ idtinit(void)
 
 #define KERNEL_DS (SEG_KDATA << 3)
 
-// 外部声明当前进程（如需调度�?
+// å¤–éƒ¨å£°æ˜Žå½“å‰è¿›ç¨‹ï¼ˆå¦‚éœ€è°ƒåº¦ï¼?
 extern struct task_t *current;
 extern int need_resched;
 
-// 外部声明do_exit函数
+// å¤–éƒ¨å£°æ˜Ždo_exitå‡½æ•°
 extern void do_exit(int code);
 
-// 处理除零错误 (trapno=0)
+// å¤„ç†é™¤é›¶é”™è¯¯ (trapno=0)
 void handle_divide_error(struct trapframe *tf) {
     extern task_t *current_task[];
 
-    // 🔥 调试：打�?tf 指针和原始栈内容
+    // ðŸ”¥ è°ƒè¯•ï¼šæ‰“å?tf æŒ‡é’ˆå’ŒåŽŸå§‹æ ˆå†…å®¹
     uint32_t tf_ptr = (uint32_t)tf;
     uint32_t *raw_stack = (uint32_t *)tf_ptr;
 
@@ -107,7 +107,7 @@ void handle_divide_error(struct trapframe *tf) {
 
     task_t *task = current_task[logical_cpu_id()];
     if (!task) {
-        // 🔥 内核初始化阶段的除零错误 - 打印详细信息并跳�?
+        // ðŸ”¥ å†…æ ¸åˆå§‹åŒ–é˜¶æ®µçš„é™¤é›¶é”™è¯¯ - æ‰“å°è¯¦ç»†ä¿¡æ¯å¹¶è·³è¿?
         printf("  No current task - this is a kernel divide error!\n");
         printf("  EIP=0x%x, CS=0x%x, EFLAGS=0x%x\n", tf->eip, tf->cs, tf->eflags);
         printf("  EAX=0x%x, EBX=0x%x, ECX=0x%x, EDX=0x%x\n", tf->eax, tf->ebx, tf->ecx, tf->edx);
@@ -115,28 +115,28 @@ void handle_divide_error(struct trapframe *tf) {
         printf("  DS=0x%x, ES=0x%x, FS=0x%x, GS=0x%x\n", tf->ds, tf->es, tf->fs, tf->gs);
         printf("==================================================\n");
 
-        // 🔥 尝试跳过触发除零错误的指�?
-        // 大多数除零指令是 2-3 字节，我们跳�?3 字节
+        // ðŸ”¥ å°è¯•è·³è¿‡è§¦å‘é™¤é›¶é”™è¯¯çš„æŒ‡ä»?
+        // å¤§å¤šæ•°é™¤é›¶æŒ‡ä»¤æ˜¯ 2-3 å­—èŠ‚ï¼Œæˆ‘ä»¬è·³è¿?3 å­—èŠ‚
         tf->eip += 3;
         printf("[DIVIDE ERROR] Skipped 3 bytes, continuing at EIP=0x%x\n", tf->eip);
         return;
     }
 
-    // 有任务的除零错误 - 终止任务
+    // æœ‰ä»»åŠ¡çš„é™¤é›¶é”™è¯¯ - ç»ˆæ­¢ä»»åŠ¡
     printf("[DIVIDE ERROR] Task %d divided by zero at EIP=0x%x\n",
            task->pid, tf->eip);
     printf("[DIVIDE ERROR] Terminating task...\n");
 
-    // 终止出错的任�?
+    // ç»ˆæ­¢å‡ºé”™çš„ä»»åŠ?
     do_exit(-1);
 
-    // do_exit 会设�?need_resched=1，调度器会在 interrupt_exit 中处�?
-    // 任务不会返回到这里继续执�?
+    // do_exit ä¼šè®¾ç½?need_resched=1ï¼Œè°ƒåº¦å™¨ä¼šåœ¨ interrupt_exit ä¸­å¤„ç?
+    // ä»»åŠ¡ä¸ä¼šè¿”å›žåˆ°è¿™é‡Œç»§ç»­æ‰§è¡?
 }
 //void handle_page_fault(struct trapframe *tf){};
-// 时钟中断计数�?
+// æ—¶é’Ÿä¸­æ–­è®¡æ•°å™?
 static uint32_t timer_ticks = 0;
-#define TIME_SLICE 10  // �?0个时钟中断触发一次调�?
+#define TIME_SLICE 10  // æ¯?0ä¸ªæ—¶é’Ÿä¸­æ–­è§¦å‘ä¸€æ¬¡è°ƒåº?
 
 void handle_timer_interrupt(struct trapframe *tf){
     extern uint32_t ticks;
@@ -144,181 +144,204 @@ void handle_timer_interrupt(struct trapframe *tf){
     timer_ticks++;
 
 
-    // 每个时间片检查是否需要调�?
+    // æ¯ä¸ªæ—¶é—´ç‰‡æ£€æŸ¥æ˜¯å¦éœ€è¦è°ƒåº?
     if (timer_ticks >= TIME_SLICE) {
         timer_ticks = 0;
 
-        // 设置需要重新调度标�?
+        // è®¾ç½®éœ€è¦é‡æ–°è°ƒåº¦æ ‡å¿?
         extern int need_resched;
         need_resched = 1;
 
-        // 注意：实际的调度会在中断返回后发�?
-        // 这样可以避免在中断处理函数中直接调度
+        // æ³¨æ„ï¼šå®žé™…çš„è°ƒåº¦ä¼šåœ¨ä¸­æ–­è¿”å›žåŽå‘ç”?
+        // è¿™æ ·å¯ä»¥é¿å…åœ¨ä¸­æ–­å¤„ç†å‡½æ•°ä¸­ç›´æŽ¥è°ƒåº¦
     }
 };
 void handle_keyboard_interrupt(struct trapframe *tf){
-    // 调用键盘驱动的中断处理函�?
+    // è°ƒç”¨é”®ç›˜é©±åŠ¨çš„ä¸­æ–­å¤„ç†å‡½æ•?
     extern void keyboard_handler(void);
     keyboard_handler();
 };
-// ... 其他中断处理函数 ...
+// ... å…¶ä»–ä¸­æ–­å¤„ç†å‡½æ•° ...
 
-// �?259A发送中断结束信号（EOI�?
+// å?259Aå‘é€ä¸­æ–­ç»“æŸä¿¡å·ï¼ˆEOIï¼?
 static void send_eoi(int irq) {
     if (irq >= 8) {
-        outb(0xA0, 0x20);  // �?259A
+        outb(0xA0, 0x20);  // ä»?259A
     }
-    outb(0x20, 0x20);      // �?259A
+    outb(0x20, 0x20);      // ä¸?259A
 }
-// 系统调用：处理用户进程主动阻�?
+// ç³»ç»Ÿè°ƒç”¨ï¼šå¤„ç†ç”¨æˆ·è¿›ç¨‹ä¸»åŠ¨é˜»å¡?
 static int sys_block(struct trapframe *tf) {
-    // 1. 检查当前进程合法�?
+    // 1. æ£€æŸ¥å½“å‰è¿›ç¨‹åˆæ³•æ€?
 
     current=current_task[logical_cpu_id()];
     if (!current) return -1;
 
-    // 2. 关中断，保护队列操作
+    // 2. å…³ä¸­æ–­ï¼Œä¿æŠ¤é˜Ÿåˆ—æ“ä½œ
     cli();
 
-    // 3. 修改进程状态为阻塞�?
+    // 3. ä¿®æ”¹è¿›ç¨‹çŠ¶æ€ä¸ºé˜»å¡žæ€?
     current->state = PS_BLOCKED;
 
-    // 4. 将进程从就绪队列移除（关键：否则调度器仍会选中�?
+    // 4. å°†è¿›ç¨‹ä»Žå°±ç»ªé˜Ÿåˆ—ç§»é™¤ï¼ˆå…³é”®ï¼šå¦åˆ™è°ƒåº¦å™¨ä»ä¼šé€‰ä¸­ï¼?
     llist_delete(&current->sched_node);
 
-    // 5. 开中断并触发调�?
+    // 5. å¼€ä¸­æ–­å¹¶è§¦å‘è°ƒåº?
     sti();
     need_resched = 1;
-    schedule();  // 内核中调用调度器，切换到其他进程
+    schedule();  // å†…æ ¸ä¸­è°ƒç”¨è°ƒåº¦å™¨ï¼Œåˆ‡æ¢åˆ°å…¶ä»–è¿›ç¨‹
 
     return 0;
 }
 
-// ⚠️⚠️⚠️ 关键修复：在中断返回前检�?need_resched 标志
-//      用于实现 syscall_yield() 的调度功�?
+// âš ï¸âš ï¸âš ï¸ å…³é”®ä¿®å¤ï¼šåœ¨ä¸­æ–­è¿”å›žå‰æ£€æŸ?need_resched æ ‡å¿—
+//      ç”¨äºŽå®žçŽ° syscall_yield() çš„è°ƒåº¦åŠŸèƒ?
 void check_and_schedule(struct trapframe *tf) {
     extern int need_resched;
 
-    // 检查是否需要调�?
+    // æ£€æŸ¥æ˜¯å¦éœ€è¦è°ƒåº?
     if (need_resched) {
-        // 清除标志
+        // æ¸…é™¤æ ‡å¿—
         need_resched = 0;
 
-        // 只在用户态中断时调度（检查段选择子的 RPL 位）
+        // åªåœ¨ç”¨æˆ·æ€ä¸­æ–­æ—¶è°ƒåº¦ï¼ˆæ£€æŸ¥æ®µé€‰æ‹©å­çš„ RPL ä½ï¼‰
         if ((tf->cs & 3) == 3) {
-            // 用户态中断：调用调度�?
+            // ç”¨æˆ·æ€ä¸­æ–­ï¼šè°ƒç”¨è°ƒåº¦å™?
             extern void schedule(void);
             schedule();
         }
     }
 }
 
-// �?CR2: Page Fault �?CPU 会把出错的虚拟地址放在 CR2
+// è¯?CR2: Page Fault æ—?CPU ä¼šæŠŠå‡ºé”™çš„è™šæ‹Ÿåœ°å€æ”¾åœ¨ CR2
 static inline uint32_t readcr2(void) {
     uint32_t val;
     asm volatile("mov %%cr2, %0" : "=r"(val));
     return val;
 }
 
-// 刷新单页 TLB
+// åˆ·æ–°å•é¡µ TLB
 static inline void flush_tlb_single(uint32_t vaddr) {
     asm volatile ("invlpg (%0)" :: "r"(vaddr) : "memory");
 }
 
-// COW (Copy-On-Write) 页错误处�?
+// COW (Copy-On-Write) é¡µé”™è¯¯å¤„ç?
 static int handle_cow_fault(uint32_t fault_va, uint32_t err) {
     extern task_t *current_task[];
     extern uint32_t pmm_alloc_page(void);
 
-    // 必须是：USER | WRITE | PRESENT
+    // å¿…é¡»æ˜¯ï¼šUSER | WRITE | PRESENT
     if ((err & 0x7) != 0x7)
-        return 0;  // 不是 COW
+        return 0;  // ä¸æ˜¯ COW
 
     task_t *cur = current_task[logical_cpu_id()];
     if (!cur)
         return 0;
 
-    // 获取当前页目�?
-    // ⚠️ CR3 的低 12 位是标志位，需要清除才能得到物理地址
+    // èŽ·å–å½“å‰é¡µç›®å½?
+    // âš ï¸ CR3 çš„ä½Ž 12 ä½æ˜¯æ ‡å¿—ä½ï¼Œéœ€è¦æ¸…é™¤æ‰èƒ½å¾—åˆ°ç‰©ç†åœ°å€
     uint32_t *pd = (uint32_t *)phys_to_virt((uint32_t)cur->cr3 & ~0xFFF);
 
     uint32_t pdi = fault_va >> 22;
     uint32_t pti = (fault_va >> 12) & 0x3FF;
 
-    // 检查页目录�?
+    // æ£€æŸ¥é¡µç›®å½•é¡?
     if (!(pd[pdi] & 0x1))
-        return 0;  // 页表不存�?
+        return 0;  // é¡µè¡¨ä¸å­˜åœ?
 
-    // 获取页表
+    // èŽ·å–é¡µè¡¨
     uint32_t *pt = (uint32_t *)phys_to_virt(pd[pdi] & ~0xFFF);
     uint32_t pte = pt[pti];
 
-    // 如果已经可写，那不是 COW
+    // å¦‚æžœå·²ç»å¯å†™ï¼Œé‚£ä¸æ˜¯ COW
     if (!(pte & 0x1) || (pte & 0x2))
         return 0;
 
     // ===============================
-    // 真正�?COW 处理开�?
+    // çœŸæ­£çš?COW å¤„ç†å¼€å§?
     // ===============================
 
-    // ⚠️ 暂时禁用 printf
+    // âš ï¸ æš‚æ—¶ç¦ç”¨ printf
     // printf("[COW] Fault at 0x%x, allocating new page...\n", fault_va);
 
     uint32_t old_phys = pte & ~0xFFF;
 
-    // 分配新物理页
+    // åˆ†é…æ–°ç‰©ç†é¡µ
     uint32_t new_phys = pmm_alloc_page();
     if (!new_phys) {
-        // ⚠️ 暂时禁用 printf
+        // âš ï¸ æš‚æ—¶ç¦ç”¨ printf
         // printf("[COW] Out of memory!\n");
         return 0;
     }
 
-    // 拷贝原页面内�?
+    // æ‹·è´åŽŸé¡µé¢å†…å®?
     memcpy(phys_to_virt(new_phys), phys_to_virt(old_phys), PGSIZE);
 
-    // 更新 PTE：指向新�?+ 可写
+    // æ›´æ–° PTEï¼šæŒ‡å‘æ–°é¡?+ å¯å†™
     pt[pti] = new_phys | 0x7;  // PRESENT | WRITABLE | USER
 
-    // 刷新单页 TLB
+    // åˆ·æ–°å•é¡µ TLB
     flush_tlb_single(fault_va);
 
-    // ⚠️ 暂时禁用 printf
+    // âš ï¸ æš‚æ—¶ç¦ç”¨ printf
     // printf("[COW] Page copied: 0x%x -> 0x%x\n", old_phys, new_phys);
-    return 1;  // COW 处理成功
+    return 1;  // COW å¤„ç†æˆåŠŸ
 }
 
 void handle_page_fault(struct trapframe *tf) {
     uint32_t fault_va = readcr2();
     uint32_t err = tf->err;
 
-    // 🔍 诊断输出：打印页面错误地址
+    // ðŸ” è¯Šæ–­è¾“å‡ºï¼šæ‰“å°é¡µé¢é”™è¯¯åœ°å€
     extern void printf(const char* fmt, ...);
     printf("[PF] fault_addr=0x%x err=0x%x eip=0x%x\n",
            fault_va, err, tf->eip);
 
-    // 尝试 COW 处理
+    // å°è¯• COW å¤„ç†
     if (handle_cow_fault(fault_va, err)) {
-        // COW 处理成功，直接返回用户态继续执�?
+        // COW å¤„ç†æˆåŠŸï¼Œç›´æŽ¥è¿”å›žç”¨æˆ·æ€ç»§ç»­æ‰§è¡?
         return;
     }
 
-    // 不是 COW，按普通页错误处理
-    // 🔧 修复：未处理的页面错误应该终止任�?
+    // ä¸æ˜¯ COWï¼ŒæŒ‰æ™®é€šé¡µé”™è¯¯å¤„ç†
+    // ðŸ”§ ä¿®å¤ï¼šæœªå¤„ç†çš„é¡µé¢é”™è¯¯åº”è¯¥ç»ˆæ­¢ä»»åŠ?
     extern void do_exit(int);
 
-    // ⚠️ 关键修复：正确判断是用户态还是内核态页错误
-    // 不能使用 user_stack 判断，应该检�?CS �?RPL �?
+    // âš ï¸ å…³é”®ä¿®å¤ï¼šæ­£ç¡®åˆ¤æ–­æ˜¯ç”¨æˆ·æ€è¿˜æ˜¯å†…æ ¸æ€é¡µé”™è¯¯
+    // ä¸èƒ½ä½¿ç”¨ user_stack åˆ¤æ–­ï¼Œåº”è¯¥æ£€æŸ?CS çš?RPL ä½?
     bool is_user_mode = (tf->cs & 3) == 3;
 
     if (is_user_mode) {
-        // 用户任务触发页面错误，可能是程序错误或内存不�?
+        // ç”¨æˆ·ä»»åŠ¡è§¦å‘é¡µé¢é”™è¯¯ï¼Œå¯èƒ½æ˜¯ç¨‹åºé”™è¯¯æˆ–å†…å­˜ä¸è¶?
         printf("[PF] User task page fault, terminating\n");
-        // 终止任务并返回错误码
-        do_exit(-1);  // 使用 -1 表示异常退�?
+        // ç»ˆæ­¢ä»»åŠ¡å¹¶è¿”å›žé”™è¯¯ç 
+        do_exit(-1);  // ä½¿ç”¨ -1 è¡¨ç¤ºå¼‚å¸¸é€€å‡?
     } else {
-        // 内核任务触发页面错误，这是严重的内核 bug
+        // å†…æ ¸ä»»åŠ¡è§¦å‘é¡µé¢é”™è¯¯ï¼Œè¿™æ˜¯ä¸¥é‡çš„å†…æ ¸ bug
         printf("[PF] Kernel page fault, halting\n");
+        {
+            extern uint32_t kernel_page_directory_phys;
+            extern int page_fault_probe(uint32_t, uint32_t, uint32_t *, uint32_t *, uint32_t *);
+            uint32_t cr3, pde, pte, word;
+            __asm__ volatile("movl %%cr3, %0" : "=r"(cr3));
+            printf("[PF] CR3=0x%x kernel_CR3=0x%x EBP=0x%x\n",
+                   cr3, kernel_page_directory_phys, tf->ebp);
+            page_fault_probe(cr3, fault_va, &pde, &pte, 0);
+            printf("[PF] active PDE=0x%x PTE=0x%x\n", pde, pte);
+            page_fault_probe(kernel_page_directory_phys, fault_va, &pde, &pte, 0);
+            printf("[PF] kernel PDE=0x%x PTE=0x%x\n", pde, pte);
+            printf("[PF] EAX=0x%x EDX=0x%x ECX=0x%x\n", tf->eax, tf->edx, tf->ecx);
+            /* Frame-pointer ABI: +4 caller, +8 destination, +12 source.
+             * +16 is remaining length in the current unoptimised memcpy. */
+            if (tf->ebp >= 0xc0000000u && tf->ebp <= 0xffffffe8u) {
+                for (uint32_t offset = 0; offset <= 16; offset += 4) {
+                    if (page_fault_probe(cr3, tf->ebp + offset, &pde, &pte, &word))
+                        printf("[PF] frame+%u=0x%x\n", offset, word);
+                    else
+                        printf("[PF] frame+%u unavailable\n", offset);
+                }
+            }
+        }
         printf("[PF] This is a KERNEL BUG - fault in kernel mode!\n");
         printf("[PF] fault_addr=0x%x, eip=0x%x, cs=0x%x\n", fault_va, tf->eip, tf->cs);
         extern void klog_save_to_ramfs(void);
@@ -341,11 +364,11 @@ void handle_page_fault(struct trapframe *tf) {
 void handle_page_fault_(struct trapframe *tf) {
     uint32_t fault_va = readcr2();
 
-    // 🔥 启用页错误调试信�?
+    // ðŸ”¥ å¯ç”¨é¡µé”™è¯¯è°ƒè¯•ä¿¡æ?
     printf("\n[Page Fault] cr2 = 0x%x\n", fault_va);
     printf("  EIP=0x%x, ESP=0x%x\n", tf->eip, tf->esp);
 
-    // 这里你可以根�?err 分析是读/写，用户/内核 等错�?
+    // è¿™é‡Œä½ å¯ä»¥æ ¹æ?err åˆ†æžæ˜¯è¯»/å†™ï¼Œç”¨æˆ·/å†…æ ¸ ç­‰é”™è¯?
     if ((tf->err & 1) == 0)
         printf("  -> caused by non-present page\n");
     if (tf->err & 2)
@@ -360,24 +383,24 @@ void handle_page_fault_(struct trapframe *tf) {
     printf("Page Fault!\n");
 }
 
-// 打印原始栈内容用于调�?
+// æ‰“å°åŽŸå§‹æ ˆå†…å®¹ç”¨äºŽè°ƒè¯?
 void print_raw_stack(uint32_t *esp) {
-    // ⚠️⚠️⚠️ 暂时禁用所�?printf�?
+    // âš ï¸âš ï¸âš ï¸ æš‚æ—¶ç¦ç”¨æ‰€æœ?printfï¼?
     // printf("[RAW] ESP=%p, dumping first 20 dwords:\n", esp);
     // for (int i = 0; i < 20; i++) {
     //     printf("[RAW] esp+%d (0x%x): 0x%x", i*4, i*4, esp[i]);
-    //     ... (所有其�?printf)
+    //     ... (æ‰€æœ‰å…¶ä»?printf)
     // }
     // printf("[RAW] End of dump\n");
 }
-// VGA 颜色函数
+// VGA é¢œè‰²å‡½æ•°
 extern void vga_setcolor(uint8_t fg, uint8_t bg);
-#define SET_COLOR_RED()     vga_setcolor(4, 0)   // 红字黑底
-// 中断处理主函�?
+#define SET_COLOR_RED()     vga_setcolor(4, 0)   // çº¢å­—é»‘åº•
+// ä¸­æ–­å¤„ç†ä¸»å‡½æ•?
 void do_irq_handler(struct trapframe *tf) {
-    // ⚠️⚠️⚠️ 调试：打印原�?trapframe 内存
-    // ⚠️⚠️⚠️ 重要：printf 会破坏段寄存器！只能用于调试，不能在生产代码中使用！
-    // ⚠️⚠️⚠️ 如果启用 printf，必须在 printf 后恢复正确的段寄存器�?
+    // âš ï¸âš ï¸âš ï¸ è°ƒè¯•ï¼šæ‰“å°åŽŸå§?trapframe å†…å­˜
+    // âš ï¸âš ï¸âš ï¸ é‡è¦ï¼šprintf ä¼šç ´åæ®µå¯„å­˜å™¨ï¼åªèƒ½ç”¨äºŽè°ƒè¯•ï¼Œä¸èƒ½åœ¨ç”Ÿäº§ä»£ç ä¸­ä½¿ç”¨ï¼
+    // âš ï¸âš ï¸âš ï¸ å¦‚æžœå¯ç”¨ printfï¼Œå¿…é¡»åœ¨ printf åŽæ¢å¤æ­£ç¡®çš„æ®µå¯„å­˜å™¨å€?
     // printf("\n========== TRAP %d DEBUG ==========\n", tf->trapno);
     // printf("  EIP=0x%x, CS=0x%x, EFLAGS=0x%x\n", tf->eip, tf->cs, tf->eflags);
     // printf("  ERR=0x%x, ESP=0x%x\n", tf->err, tf->esp);
@@ -389,7 +412,7 @@ void do_irq_handler(struct trapframe *tf) {
     #ifdef DEBUG_IRQ_PRINT
     printf("\n[ do_irq_handler] TRAP %d DEBUG ==========\n", tf->trapno);
 
-    // 🔥 打印原始内存（前 19 �?uint32_t�?
+    // ðŸ”¥ æ‰“å°åŽŸå§‹å†…å­˜ï¼ˆå‰ 19 ä¸?uint32_tï¼?
     uint32_t *raw = (uint32_t *)tf;
     printf("  Raw memory [0-19]: ");
     for (int i = 0; i < 19; i++) {
@@ -407,10 +430,10 @@ void do_irq_handler(struct trapframe *tf) {
 
 
 
-    // 🔥🔥 详细寄存器打印（用于诊断 Trap 19/13 问题�?
-    // ⚠️⚠️⚠️ 禁用 printf，避免在处理 Trap 19 时再次触�?Trap 19
+    // ðŸ”¥ðŸ”¥ è¯¦ç»†å¯„å­˜å™¨æ‰“å°ï¼ˆç”¨äºŽè¯Šæ–­ Trap 19/13 é—®é¢˜ï¼?
+    // âš ï¸âš ï¸âš ï¸ ç¦ç”¨ printfï¼Œé¿å…åœ¨å¤„ç† Trap 19 æ—¶å†æ¬¡è§¦å?Trap 19
     if(tf->trapno == 19 || tf->trapno == 13) {
-        // 直接使用串口输出，不调用 printf
+        // ç›´æŽ¥ä½¿ç”¨ä¸²å£è¾“å‡ºï¼Œä¸è°ƒç”¨ printf
         // printf("\n========== TRAP %d DEBUG ==========\n", tf->trapno);
         // printf("  EIP=0x%x, CS=0x%x, EFLAGS=0x%x\n", tf->eip, tf->cs, tf->eflags);
         // printf("  ERR=0x%x, ESP=0x%x\n", tf->err, tf->esp);
@@ -419,11 +442,11 @@ void do_irq_handler(struct trapframe *tf) {
         // printf("  DS=0x%x, ES=0x%x, FS=0x%x, GS=0x%x\n", tf->ds, tf->es, tf->fs, tf->gs);
         // printf("====================================\n");
 
-        // 🔥 暂时跳过 Trap 19，防止无限递归
+        // ðŸ”¥ æš‚æ—¶è·³è¿‡ Trap 19ï¼Œé˜²æ­¢æ— é™é€’å½’
         if(tf->trapno == 19) {
-            // Trap 19 (SIMD) - 可能�?FPU/SSE 问题
-            // 跳过触发异常的指令，继续执行
-            tf->eip += 3;  // 跳过 3 字节指令
+            // Trap 19 (SIMD) - å¯èƒ½æ˜?FPU/SSE é—®é¢˜
+            // è·³è¿‡è§¦å‘å¼‚å¸¸çš„æŒ‡ä»¤ï¼Œç»§ç»­æ‰§è¡Œ
+            tf->eip += 3;  // è·³è¿‡ 3 å­—èŠ‚æŒ‡ä»¤
             return;
         }
     }
@@ -435,14 +458,14 @@ void do_irq_handler(struct trapframe *tf) {
         //printf("[IRQ] tf->trapno=%d\n", tf->trapno);
     }
     
-    // ⚠️⚠️⚠️ 暂时禁用所�?printf 调试�?
-    // 原因：printf 会使�?ES 寄存器访问字符串，破坏栈上保存的 ES �?
-    // 导致后续恢复时使用错误的 ES 值，造成系统崩溃
+    // âš ï¸âš ï¸âš ï¸ æš‚æ—¶ç¦ç”¨æ‰€æœ?printf è°ƒè¯•ï¼?
+    // åŽŸå› ï¼šprintf ä¼šä½¿ç”?ES å¯„å­˜å™¨è®¿é—®å­—ç¬¦ä¸²ï¼Œç ´åæ ˆä¸Šä¿å­˜çš„ ES å€?
+    // å¯¼è‡´åŽç»­æ¢å¤æ—¶ä½¿ç”¨é”™è¯¯çš„ ES å€¼ï¼Œé€ æˆç³»ç»Ÿå´©æºƒ
 
     // printf("\n========== IRQ ENTRY ==========\n");
     
 
-    // // ⚠️ 打印原始栈内容来验证结构体布局
+    // // âš ï¸ æ‰“å°åŽŸå§‹æ ˆå†…å®¹æ¥éªŒè¯ç»“æž„ä½“å¸ƒå±€
     // print_raw_stack((uint32_t*)tf);
 
     // printf("[IRQ] trapno=%d, err=%d, eip=0x%x, cs=0x%x\n", tf->trapno, tf->err, tf->eip, tf->cs);
@@ -454,8 +477,8 @@ void do_irq_handler(struct trapframe *tf) {
 
 
     if(tf->trapno == T_SYSCALL){
-        // ⚠️⚠️⚠️ 暂时禁用 syscall 调试打印�?
-        // 原因：printf 会使�?ES 寄存器访问字符串，破坏栈上保存的 ES �?
+        // âš ï¸âš ï¸âš ï¸ æš‚æ—¶ç¦ç”¨ syscall è°ƒè¯•æ‰“å°ï¼?
+        // åŽŸå› ï¼šprintf ä¼šä½¿ç”?ES å¯„å­˜å™¨è®¿é—®å­—ç¬¦ä¸²ï¼Œç ´åæ ˆä¸Šä¿å­˜çš„ ES å€?
         // printf("[syscall] num=%d (eax=%d, ebx=%x, ecx=%x, edx=%x)\n",
         //        tf->eax, tf->eax, tf->ebx, tf->ecx, tf->edx);
         // printf("[syscall] eip=0x%x, esp=0x%x, cs=0x%x, ds/es/fs/gs=0x%x/0x%x/0x%x/0x%x\n",
@@ -464,10 +487,10 @@ void do_irq_handler(struct trapframe *tf) {
         return;
      }
 
-    // 2. 根据中断号处理不同类型的中断
+    // 2. æ ¹æ®ä¸­æ–­å·å¤„ç†ä¸åŒç±»åž‹çš„ä¸­æ–­
     switch (tf->trapno) {
-        case 0:  // 除法错误
-            // ⚠️ 移除所有printf调试,避免printf中的除法导致二次异常
+        case 0:  // é™¤æ³•é”™è¯¯
+            // âš ï¸ ç§»é™¤æ‰€æœ‰printfè°ƒè¯•,é¿å…printfä¸­çš„é™¤æ³•å¯¼è‡´äºŒæ¬¡å¼‚å¸¸
             handle_divide_error(tf);
             break;
         case 8:  // DOUBLE FAULT
@@ -484,33 +507,33 @@ void do_irq_handler(struct trapframe *tf) {
                 asm volatile("cli; hlt");
                 break;
             }
-        case 5:  // BOUND异常 - 暂时不处理，直接终止任务
-            // ⚠️ BOUND异常可能是伪装的页错误，直接终止
+        case 5:  // BOUNDå¼‚å¸¸ - æš‚æ—¶ä¸å¤„ç†ï¼Œç›´æŽ¥ç»ˆæ­¢ä»»åŠ¡
+            // âš ï¸ BOUNDå¼‚å¸¸å¯èƒ½æ˜¯ä¼ªè£…çš„é¡µé”™è¯¯ï¼Œç›´æŽ¥ç»ˆæ­¢
             {
                 printf("[BOUND] BOUND exception at EIP=0x%x\n", tf->eip);
                 extern task_t* current_task[];
                 extern uint8_t logical_cpu_id(void);
                 task_t* cur = current_task[logical_cpu_id()];
                 if (cur && cur->user_stack != 0) {
-                    // 用户任务，终止它
+                    // ç”¨æˆ·ä»»åŠ¡ï¼Œç»ˆæ­¢å®ƒ
                     extern void do_exit(int);
                     do_exit(-1);
                 } else {
-                    // 内核任务，不应该发生
+                    // å†…æ ¸ä»»åŠ¡ï¼Œä¸åº”è¯¥å‘ç”Ÿ
                     printf("[BOUND] Kernel task BOUND exception, halting\n");
                     while(1) __asm__ volatile("hlt");
                 }
             }
             break;
-        case 14: // 页错�?
-            // 页错误的err包含详细信息（如读写、存在位等）
+        case 14: // é¡µé”™è¯?
+            // é¡µé”™è¯¯çš„erråŒ…å«è¯¦ç»†ä¿¡æ¯ï¼ˆå¦‚è¯»å†™ã€å­˜åœ¨ä½ç­‰ï¼‰
             handle_page_fault(tf);
             break;
-        case 32: // 时钟中断（IRQ0�?
+        case 32: // æ—¶é’Ÿä¸­æ–­ï¼ˆIRQ0ï¼?
             handle_timer_interrupt(tf);
-            // 时钟中断只设�?need_resched 标志
-            // 实际调度�?interrupt_exit 在返回用户态前执行
-            send_eoi(0);  // 发送EOI
+            // æ—¶é’Ÿä¸­æ–­åªè®¾ç½?need_resched æ ‡å¿—
+            // å®žé™…è°ƒåº¦ç”?interrupt_exit åœ¨è¿”å›žç”¨æˆ·æ€å‰æ‰§è¡Œ
+            send_eoi(0);  // å‘é€EOI
             break;
        case T_IRQ0 + IRQ_SYS_BLOCK:
 
@@ -521,22 +544,22 @@ void do_irq_handler(struct trapframe *tf) {
         case 33:
         case 66: {
             handle_keyboard_interrupt(tf);
-            // 键盘中断（IRQ1�?
+            // é”®ç›˜ä¸­æ–­ï¼ˆIRQ1ï¼?
             /* Keyboard IRQ can arrive through the legacy PIC during early
              * boot or through the IOAPIC later; acknowledge both paths. */
             send_eoi(1);
             lapiceoi();
             break;
         }
-        // PS/2 mouse interrupt (IRQ12 �?trap 44)
+        // PS/2 mouse interrupt (IRQ12 â†?trap 44)
         case T_IRQ0 + 12:
             extern void ps2mouse_handler(void);
             ps2mouse_handler();
             lapiceoi();
             break;
-        // EHCI interrupt handler removed �?IOAPIC not configured for USB IRQ
+        // EHCI interrupt handler removed â€?IOAPIC not configured for USB IRQ
         /* case T_IRQ0 + 16 ... T_IRQ0 + 23: ehci_intr_handler(); */
-        // WiFi 中断已禁�?
+        // WiFi ä¸­æ–­å·²ç¦ç”?
         /* case T_IRQ0 + 16: case T_IRQ0 + 17: case T_IRQ0 + 18: case T_IRQ0 + 19:
            case T_IRQ0 + 20: case T_IRQ0 + 21: case T_IRQ0 + 22: case T_IRQ0 + 23:
         {
@@ -546,8 +569,8 @@ void do_irq_handler(struct trapframe *tf) {
             break;
         } */
 
-        // 🔥 E1000 网卡中断（常�?IRQ: 5, 9, 10, 11, 36�?
-        case 43: //qemu 专用
+        // ðŸ”¥ E1000 ç½‘å¡ä¸­æ–­ï¼ˆå¸¸è§?IRQ: 5, 9, 10, 11, 36ï¼?
+        case 43: //qemu ä¸“ç”¨
         case 36:  // trapno 36 = IRQ 4
         {
             //printf(">>> got vector 36 from LAPIC (IRQ 4)!\n");
@@ -557,20 +580,20 @@ void do_irq_handler(struct trapframe *tf) {
             break;
         }
         
-        // ... 其他中断类型 ...
+        // ... å…¶ä»–ä¸­æ–­ç±»åž‹ ...
         case T_SIMDERR: // 19 - SIMD Floating-Point Exception
         case 16: { // x87 FPU Error
-            // 🔥 完全静默处理 - 不打印任何信�?
+            // ðŸ”¥ å®Œå…¨é™é»˜å¤„ç† - ä¸æ‰“å°ä»»ä½•ä¿¡æ?
             __asm__ volatile("fnclex");
-            //tf->eip += 12;  // 跳过 lea (7) + call (5)
-            // 不调�?printf，避免递归异常
+            //tf->eip += 12;  // è·³è¿‡ lea (7) + call (5)
+            // ä¸è°ƒç”?printfï¼Œé¿å…é€’å½’å¼‚å¸¸
             break;
         }
-        case 13: { // GP Fault - 打印调试信息
+        case 13: { // GP Fault - æ‰“å°è°ƒè¯•ä¿¡æ¯
             extern uint32_t readcr2(void);
             uint32_t cr2 = readcr2();
 
-            // ⚠️⚠️⚠️ 暂时禁用 GP Fault 调试打印�?
+            // âš ï¸âš ï¸âš ï¸ æš‚æ—¶ç¦ç”¨ GP Fault è°ƒè¯•æ‰“å°ï¼?
             // printf("\n=== GP Fault ===\n");
             // printf("EIP=0x%x CS=0x%x\n", tf->eip, tf->cs);
             // printf("EAX=0x%x EBX=0x%x ECX=0x%x EDX=0x%x\n", tf->eax, tf->ebx, tf->ecx, tf->edx);
@@ -578,10 +601,10 @@ void do_irq_handler(struct trapframe *tf) {
             // printf("DS=0x%x ES=0x%x FS=0x%x GS=0x%x\n", tf->ds, tf->es, tf->fs, tf->gs);
             // printf("EFLAGS=0x%x\n", tf->eflags);
             // printf("trapno=%d err=0x%x\n", tf->trapno, tf->err);
-            // printf("CR2=0x%x (虽然GP Fault通常不用CR2,但打印出来看�?\n", cr2);
-            // ... (所有其�?printf)
+            // printf("CR2=0x%x (è™½ç„¶GP Faulté€šå¸¸ä¸ç”¨CR2,ä½†æ‰“å°å‡ºæ¥çœ‹çœ?\n", cr2);
+            // ... (æ‰€æœ‰å…¶ä»?printf)
 
-            // 停止系统,避免无限循环
+            // åœæ­¢ç³»ç»Ÿ,é¿å…æ— é™å¾ªçŽ¯
             while(1) {
                 __asm__ volatile("hlt");
             }
@@ -592,14 +615,14 @@ void do_irq_handler(struct trapframe *tf) {
             lapiceoi();
             break;
         default:
-            // 捕获所有未处理的异�?
-            // ⚠️⚠️⚠️ 不能在中断处理程序中使用 printf�?
-            // printf 会破坏段寄存器，导致系统崩溃
+            // æ•èŽ·æ‰€æœ‰æœªå¤„ç†çš„å¼‚å¸?
+            // âš ï¸âš ï¸âš ï¸ ä¸èƒ½åœ¨ä¸­æ–­å¤„ç†ç¨‹åºä¸­ä½¿ç”¨ printfï¼?
+            // printf ä¼šç ´åæ®µå¯„å­˜å™¨ï¼Œå¯¼è‡´ç³»ç»Ÿå´©æºƒ
             #ifdef DEBUG_IRQ_PRINT
             printf("[do_irq_handler] [TRAP] Unhandled trap: trapno=%d, eip=0x%x, err=0x%x\n",
                    tf->trapno, tf->eip, tf->err);
             #endif
-            // 外部中断需要发送EOI，避免阻�?
+            // å¤–éƒ¨ä¸­æ–­éœ€è¦å‘é€EOIï¼Œé¿å…é˜»å¡?
             if (tf->trapno >= 32 && tf->trapno <= 47) {
                 send_eoi(tf->trapno - 32);
             }
@@ -626,7 +649,7 @@ trap(struct trapframe *tf)
 
   switch(tf->trapno){
   case T_IRQ0 + IRQ_TIMER:
-    // �?Enable Local APIC Timer for scheduling (IH-005)
+    // âœ?Enable Local APIC Timer for scheduling (IH-005)
     // Increment tick counter and trigger scheduling when needed
     if(cpu_id() == 0){
       //acquire(&tickslock);
@@ -703,14 +726,14 @@ trap(struct trapframe *tf)
 */
 
 // ================================
-// 调试函数：用�?interrupt_exit
+// è°ƒè¯•å‡½æ•°ï¼šç”¨äº?interrupt_exit
 // ================================
 
 extern void debug_print_interrupt_exit_entry(uint32_t esp) {
     printf("[interrupt_exit] ENTRY: ESP=0x%x\n", esp);
     printf("[interrupt_exit] Dumping trapframe at ESP:\n");
 
-    // 读取 trapframe 的关键字�?
+    // è¯»å– trapframe çš„å…³é”®å­—æ®?
     uint32_t *tf = (uint32_t *)esp;
     printf("  edi=0x%x, esi=0x%x, ebp=0x%x\n", tf[0], tf[1], tf[2]);
     printf("  ebx=0x%x, edx=0x%x, ecx=0x%x, eax=0x%x\n", tf[4], tf[5], tf[6], tf[7]);
@@ -727,9 +750,9 @@ extern void debug_print_before_schedule(uint32_t esp) {
 
 extern void debug_print_after_schedule(uint32_t esp) {
     printf("[interrupt_exit] After schedule returned: ESP=0x%x\n", esp);
-    printf("[interrupt_exit] ⚠️ WARNING: Stack may have changed!\n");
+    printf("[interrupt_exit] âš ï¸ WARNING: Stack may have changed!\n");
 
-    // 读取新的 trapframe
+    // è¯»å–æ–°çš„ trapframe
     uint32_t *tf = (uint32_t *)esp;
     printf("  New trapframe: edi=0x%x, esi=0x%x, ebp=0x%x\n", tf[0], tf[1], tf[2]);
     printf("  eip=0x%x, cs=0x%x, eflags=0x%x\n", tf[14], tf[15], tf[16]);
@@ -743,14 +766,14 @@ extern void debug_print_after_restore_regs(uint32_t esp) {
     printf("[interrupt_exit] After restore regs: ESP=0x%x\n", esp);
     printf("[interrupt_exit] About to check CS and iret...\n");
 
-    // 读取 CS (ESP+4)
+    // è¯»å– CS (ESP+4)
     uint32_t *eip_ptr = (uint32_t *)esp;
     uint32_t cs = *(uint32_t *)((uint8_t *)eip_ptr + 4);
     printf("  CS at ESP+4: 0x%x (RPL=%d)\n", cs, cs & 3);
 }
 
 // ================================
-// 调试函数：用�?trap_entry
+// è°ƒè¯•å‡½æ•°ï¼šç”¨äº?trap_entry
 // ================================
 
 extern void debug_print_trap_entry(uint32_t marker) {

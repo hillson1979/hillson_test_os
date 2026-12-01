@@ -109,6 +109,8 @@ static void usb_boot_sticky_error(const char *stage, const char *detail);
 //
 static void usb_boot_status_screen(const char *stage, const char *detail)
 {
+        /* The live kernel console owns the boot framebuffer now. */
+        return;
         extern void vbe_get_resolution(uint16_t *width, uint16_t *height);
         extern uint16_t vbe_get_pitch(void);
         char line[80];
@@ -329,6 +331,137 @@ static void usb_boot_status_refresh(void)
  */
 static int kernel_usb_init_requested = 0;
 static int kernel_usb_init_done_reported = 0;
+static uint32_t kernel_usb_klog_start_total = 0;
+static uint32_t kernel_usb_klog_last_export_lines = 0;
+static int kernel_usb_klog_capture_active = 0;
+static int kernel_usb_klog_capture_started = 0;
+static int kernel_usb_klog_mount_attempted = 0;
+static int kernel_usb_klog_export_busy = 0;
+static void kernel_usb_klog_begin(void);
+
+
+/* Count complete log records (newline-terminated lines) in the retained
+ * portion of the log that belongs to the USB capture window.  klog is a
+ * compacting ring, so calculate the current retained offset from the total
+ * character count instead of assuming the buffer is never compacted. */
+static uint32_t kernel_usb_klog_complete_lines(void)
+{
+        extern uint32_t klog_get_total_written(void);
+        extern int klog_get_len(void);
+        extern void *klog_get_buf(void);
+        uint32_t total = klog_get_total_written();
+        int len = klog_get_len();
+        uint32_t retained_start;
+        uint32_t offset;
+        uint32_t lines = 0;
+        int i;
+
+        if (total < kernel_usb_klog_start_total || len <= 0)
+                return 0;
+        retained_start = total > (uint32_t)len ? total - (uint32_t)len : 0;
+        offset = kernel_usb_klog_start_total > retained_start ?
+                 kernel_usb_klog_start_total - retained_start : 0;
+        if (offset >= (uint32_t)len)
+                return 0;
+        for (i = (int)offset; i < len; i++) {
+                if (((const char *)klog_get_buf())[i] == '\n')
+                        lines++;
+        }
+        return lines;
+}
+
+uint32_t kernel_usb_klog_start(void)
+{
+        return kernel_usb_init_done_reported ? kernel_usb_klog_start_total :
+                                               0xFFFFFFFFu;
+}
+
+static int kernel_usb_export_klog_snapshot(int final, const char *path)
+{
+        extern int vfs_mount_active(const char *mount_path);
+        extern int xhci_wait_for_msc_mount(unsigned int timeout_ms);
+        extern uint32_t klog_get_total_written(void);
+        extern int klog_get_len(void);
+        extern void *klog_get_buf(void);
+        extern void *kmalloc(unsigned int size);
+        extern void kfree(void *ptr);
+        extern int fat32_overwrite_file(const char *path, const char *data,
+                                        uint32_t len);
+        uint32_t total, retained_start, offset;
+        int len, save_len, ret;
+        char *snapshot;
+
+        if (!vfs_mount_active("/usb")) {
+                if (!final && kernel_usb_klog_mount_attempted)
+                        return -1;
+                kernel_usb_klog_mount_attempted = 1;
+                (void)xhci_wait_for_msc_mount(3000);
+        }
+        if (!vfs_mount_active("/usb")) {
+                printf("[klog] export skipped: /usb is not mounted (final=%d)\n",
+                       final);
+                return -1;
+        }
+
+        total = klog_get_total_written();
+        len = klog_get_len();
+        if (total < kernel_usb_klog_start_total || len <= 0) {
+                printf("[klog] export skipped: buffer unavailable total=%u start=%u len=%d\n",
+                       total, kernel_usb_klog_start_total, len);
+                return -1;
+        }
+        retained_start = total > (uint32_t)len ? total - (uint32_t)len : 0;
+        offset = kernel_usb_klog_start_total > retained_start ?
+                 kernel_usb_klog_start_total - retained_start : 0;
+        if (offset > (uint32_t)len)
+                offset = (uint32_t)len;
+        save_len = len - (int)offset;
+        if (save_len <= 0) {
+                printf("[klog] export skipped: no new log bytes (total=%u start=%u)\n",
+                       total, kernel_usb_klog_start_total);
+                return -1;
+        }
+
+        snapshot = (char *)kmalloc((unsigned int)save_len);
+        if (!snapshot) {
+                printf("[klog] export failed: snapshot allocation (%d bytes)\n",
+                       save_len);
+                return -1;
+        }
+        memcpy(snapshot, (const char *)klog_get_buf() + offset,
+               (unsigned int)save_len);
+        {
+                extern int fat32_ensure_file(const char *path, uint32_t size);
+                extern void fat32_clear_io_error(void);
+                /* Match the explicit USB.log save preparation. */
+                fat32_clear_io_error();
+                ret = fat32_ensure_file(path, (uint32_t)save_len);
+                if (ret == 0)
+                        ret = fat32_overwrite_file(path, snapshot,
+                                                   (uint32_t)save_len);
+        }
+        kfree(snapshot);
+        if (ret != 0)
+                printf("[klog] export failed: FAT32 ret=%d bytes=%d final=%d\n",
+                       ret, save_len, final);
+        if (ret == 0)
+                kernel_usb_klog_last_export_lines =
+                        kernel_usb_klog_complete_lines();
+        return ret;
+}
+
+static void kernel_usb_klog_begin(void)
+{
+        extern uint32_t klog_get_total_written(void);
+        if (kernel_usb_klog_capture_started)
+                return;
+        kernel_usb_klog_start_total = klog_get_total_written();
+        kernel_usb_klog_last_export_lines = 0;
+        kernel_usb_klog_capture_active = 0;
+        kernel_usb_klog_capture_started = 1;
+        printf("[klog] boot log start=%u; automatic USB export disabled\n",
+               kernel_usb_klog_start_total);
+}
 
 static int kernel_usb_init_start(const char *reason)
 {
@@ -355,6 +488,8 @@ static void kernel_usb_init_finish_once(void)
 {
         extern int usb_mouse_get_count(void);
         extern int usb_msc_is_ok(void);
+        extern void usb_msc_enable_runtime(int enabled);
+        extern void xhci_request_msc_port_rescan(void);
         int mouse_count;
         int msc_ok;
 
@@ -367,6 +502,13 @@ static void kernel_usb_init_finish_once(void)
         printf("USB init complete: mouse_count=%d msc_ok=%d\n",
                mouse_count, msc_ok);
         usb_boot_status_screen("done", "USB init complete; devices may now be used");
+        /* Mark the start of the desktop-startup log window without modifying
+         * or clearing the existing kernel log buffer. */
+        kernel_usb_klog_begin();
+        /* Start MSC discovery now so periodic polling can mount the disk and
+         * export log snapshots while the rest of the kernel finishes booting. */
+        usb_msc_enable_runtime(1);
+        xhci_request_msc_port_rescan();
 }
 
 static int kernel_usb_init_service(void)
@@ -417,6 +559,11 @@ static int kernel_usb_init_boot_wait(void)
                 usb_boot_status_screen("panic", "USB controller init did not complete in kernel");
                 panic("USB controller init did not complete in kernel boot");
         }
+        /* State 3 means the controller is initialized and boot can proceed;
+         * begin the pre-desktop capture here instead of waiting for the later
+         * port-scan state 4. */
+        if (state >= 3)
+                kernel_usb_init_finish_once();
         return state;
 }
 /* Fill a narrow band at the top. Each later stage overwrites it. */
@@ -461,6 +608,11 @@ static void boot_framebuffer_init(uint32_t mb_info_addr)
                                 boot_fb_pitch = fb->framebuffer_pitch;
                                 boot_fb_height = fb->framebuffer_height;
                                 boot_fb_ready = 1;
+                                {
+                                        extern void boot_console_start(void);
+                                        boot_console_start();
+                                        printf("[boot console] live kernel log enabled\n");
+                                }
                         }
                         return;
                 }
@@ -1276,6 +1428,13 @@ kernel_main(uint32_t mb_magic, uint32_t mb_info_addr)
 
         // é–²å¶ˆî›¦é”›æ°¬åŽ›éŽµå¬ªå§©ç’‹å†ªæ•¤ user_task_main æ©æ¶œî”‘é’æ¿†îé–æ µç´™æ¤¤ä½ƒã€ƒéŠ†ä½¹Äé§æ¥€å§žæžç•Œç“‘é”?
         // é’æ¿†îé–æ §ç•¬éŽ´æ„¬æ‚—é”›å¯€ser_task_main æµ¼æ°³ç¹‘é¥?
+        /* The boot progress blocks are painted before entering the user task;
+         * restore the USB activity number after those blocks, especially the
+         * top-right green block which overlaps the number. */
+        {
+                extern void xhci_fb_redraw_stage(void);
+                xhci_fb_redraw_stage();
+        }
         user_task_main(th_u);
 
         // é’æ¿†îé–æ §ç•¬éŽ´æ„¬æ‚—é”›å±½çš¢é¢ã„¦åŸ›æµ è¯²å§Ÿå¨£è¯²å§žé’æ‹ŒçšŸæ´ï¹€æ«’é—ƒç†·åžª
@@ -1409,6 +1568,7 @@ void usb_periodic_poll_callback(void)
     static uint32_t usb_idle_div;
     static uint32_t usb_hotplug_div;
 
+
     /* Advance USB bring-up only through the kernel gateway. */
     if ((++usb_idle_div & 3) == 0)
         kernel_usb_init_service();
@@ -1447,5 +1607,7 @@ void usb_periodic_poll_callback(void)
 
     for (int i = 0; i < max_ctrl; i++)
         usb_hcd_poll_hotplug(i);
+
+    /* No automatic boot-log disk I/O. Screen/serial logging stays enabled. */
 }
 

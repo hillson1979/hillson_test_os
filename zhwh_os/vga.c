@@ -2,6 +2,70 @@
 #include "vga.h"
 #include "string.h"
 #include "x86/io.h"
+#include "vbe.h"
+#include "fbtext.h"
+
+static int boot_console_enabled;
+static int boot_console_busy;
+static unsigned int boot_console_row, boot_console_col;
+
+void boot_console_start(void)
+{
+    boot_console_row = boot_console_col = 0;
+    boot_console_enabled = 1;
+}
+
+void boot_console_stop(void)
+{
+    boot_console_enabled = 0;
+}
+
+/* Direct framebuffer output: no allocation, USB I/O or printf recursion.
+ * Leave the top diagnostics and the bottom corner markers untouched. */
+static void boot_console_putc(char c)
+{
+    uint16_t width, height;
+    unsigned int pitch, cols, rows, x, y;
+    volatile uint32_t *fb = (volatile uint32_t *)0xF0000000;
+    if (!boot_console_enabled || boot_console_busy)
+        return;
+    if (!vbe_is_available() || vbe_get_bpp() != 32)
+        return;
+    vbe_get_resolution(&width, &height);
+    pitch = vbe_get_pitch() / 4;
+    if (width < 32 || height < 160 || pitch < width)
+        return;
+    cols = (width - 16) / 8;
+    rows = (height - 128) / 16;
+    boot_console_busy = 1;
+    if (boot_console_row >= rows) {
+        for (y = 96; y < 96 + (rows - 1) * 16; y++)
+            for (x = 8; x < 8 + cols * 8; x++)
+                fb[y * pitch + x] = fb[(y + 16) * pitch + x];
+        boot_console_row = rows - 1;
+        for (y = 96 + boot_console_row * 16; y < 112 + boot_console_row * 16; y++)
+            for (x = 8; x < 8 + cols * 8; x++)
+                fb[y * pitch + x] = 0;
+    }
+    if (c == '\n') {
+        boot_console_col = 0;
+        boot_console_row++;
+    } else if (c == '\r') {
+        boot_console_col = 0;
+    } else {
+        x = 8 + boot_console_col * 8;
+        y = 96 + boot_console_row * 16;
+        for (unsigned int py = y; py < y + 16; py++)
+            for (unsigned int px = x; px < x + 8; px++)
+                fb[py * pitch + px] = 0;
+        fb_draw_char(fb, x, y + 4, c, 0x00FFFFFF, pitch);
+        if (++boot_console_col >= cols) {
+            boot_console_col = 0;
+            boot_console_row++;
+        }
+    }
+    boot_console_busy = 0;
+}
 
 // 串口端口定义
 #define SERIAL_COM1 0x3F8
@@ -43,6 +107,7 @@ static uint32_t vga_col = 0;
 #define KLOG_SZ 16384
 static char klog[KLOG_SZ];
 static int klog_w = 0;
+static uint32_t klog_total_written = 0;
 void klog_read(char *buf, int max) {
     int len = klog_w; if (len > max-1) len = max-1;
     for (int i = 0; i < len; i++) buf[i] = klog[i];
@@ -51,6 +116,7 @@ void klog_read(char *buf, int max) {
 void klog_clear(void) { klog_w = 0; klog[0] = 0; }
 void *klog_get_buf(void) { return klog; }
 int klog_get_len(void) { return klog_w; }
+uint32_t klog_get_total_written(void) { return klog_total_written; }
 /* 用户控制台输出 buffer (环形缓冲，保留最新数据) */
 #define CONSOLE_SZ 65536
 static char console_buf[CONSOLE_SZ];
@@ -235,7 +301,9 @@ void vga_setcolor(uint8_t fg, uint8_t bg) {
 }
 
 void vga_putc(char c) {
+    boot_console_putc(c);
     // Capture to kernel log ring buffer
+    klog_total_written++;
     if (klog_w < KLOG_SZ - 1) { klog[klog_w++] = c; klog[klog_w] = 0; }
     else { for(int i=0;i<KLOG_SZ/2;i++)klog[i]=klog[i+KLOG_SZ/2]; klog_w=KLOG_SZ/2; }
     // Also write to console buffer (for syscall 82 / netlog)

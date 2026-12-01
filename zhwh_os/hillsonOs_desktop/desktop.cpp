@@ -99,7 +99,23 @@ int main(void) {
         return -1;
     }
 
+    int pp = fb.pitch / 4;
+    // Draw directly to the mapped framebuffer. A full-screen 32-bit backbuffer
+    // can consume several MiB and prevent this small user process from starting.
     QPainter painter(fb_virt, fb.width, fb.height, fb.pitch);
+
+    auto blitRect = [&](int x, int y, int w, int h) {
+        if (x < 0) { w += x; x = 0; }
+        if (y < 0) { h += y; y = 0; }
+        if (x + w > (int)fb.width) w = (int)fb.width - x;
+        if (y + h > (int)fb.height) h = (int)fb.height - y;
+        if (w <= 0 || h <= 0) return;
+        for (int row = y; row < y + h; ++row) {
+            uint32_t *dst = fb_virt + row * pp + x;
+            const uint32_t *src = fb_virt + row * pp + x;
+            for (int col = 0; col < w; ++col) dst[col] = src[col];
+        }
+    };
 
     // Create desktop
     QDesktop desktop(fb.width, fb.height);
@@ -115,13 +131,9 @@ int main(void) {
     // Auto-open Terminal as default window
     createTerminalApp(&desktop);
 
-    // Initial render
-    desktop.render(&painter);
-
     // Mouse cursor state
     int mx = fb.width / 2, my = fb.height / 2;
     int lcx = -1, lcy = -1;
-    int pp = fb.pitch / 4;
     uint32_t cursorBg[25 * 25];
     bool cursorVisible = false;
     int cursorBgX = 0, cursorBgY = 0;
@@ -173,6 +185,9 @@ int main(void) {
         cursorVisible = true;
     };
 
+    // Initial render
+    desktop.render(&painter);
+
     // Initial cursor
     drawCursor(mx, my);
     lcx = mx; lcy = my;
@@ -181,6 +196,7 @@ int main(void) {
     while (1) {
         yield_cpu();
 
+        desktop.clearDamage();
         bool needRender = false;
         bool keyboardWindowRender = false;
 
@@ -203,8 +219,16 @@ int main(void) {
 
             // Update drag on any mouse move while dragging
             if (desktop.isDragging()) {
+                QDesktopWindow *dragWin = desktop.focusedWindow();
+                int oldX = dragWin ? dragWin->x() : 0;
+                int oldY = dragWin ? dragWin->y() : 0;
+                int oldW = dragWin ? dragWin->width() : 0;
+                int oldH = dragWin ? dragWin->height() : 0;
                 desktop.updateDrag(mx, my);
-                needRender = true;
+                if (desktop.damageCount() > 0 ||
+                    (dragWin && (dragWin->x() != oldX || dragWin->y() != oldY ||
+                                 dragWin->width() != oldW || dragWin->height() != oldH)))
+                    needRender = true;
             }
 
             if (!desktop.isDragging() && !needRender) {
@@ -242,10 +266,15 @@ int main(void) {
 
             // Check if focused window is terminal
             bool isTerm = false;
+            bool isTextInput = false;
             QDesktopWindow *fw = desktop.focusedWindow();
             if (fw && fw->content()) {
                 const char *cn = fw->content()->className();
                 if (cn[0]=='Q' && cn[1]=='T' && cn[2]=='e' && cn[3]=='r') isTerm = true;
+                if (isTerm ||
+                    (cn[0] == 'Q' && cn[1] == 'I' && cn[2] == 'A') ||
+                    (cn[0] == 'Q' && cn[1] == 'T' && cn[2] == 'e'))
+                    isTextInput = true;
             }
 
             // Tab — switch window
@@ -288,7 +317,8 @@ int main(void) {
             }
 
             // Enter / Space — click (unless terminal focused)
-            if (!isTerm && (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter || qtKey == Qt::Key_Space)) {
+            if (!isTextInput && !isTerm &&
+                (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter || qtKey == Qt::Key_Space)) {
                 restoreCursorBg();
                 desktop.handleMouse(mx, my, 1, &needRender);
                 desktop.handleMouse(mx, my, 0, &needRender);
@@ -327,7 +357,37 @@ int main(void) {
         // Render if needed
         if (needRender) {
             restoreCursorBg();
-            desktop.render(&painter);
+            int damageX, damageY, damageW, damageH;
+            int damageCount = desktop.damageCount();
+            if (damageCount == 0) {
+                desktop.render(&painter);
+                blitRect(0, 0, fb.width, fb.height);
+            } else {
+                int cursorCovered = 0;
+                for (int i = 0; i < damageCount; ++i) {
+                    if (!desktop.takeDamage(i, &damageX, &damageY,
+                                            &damageW, &damageH))
+                        continue;
+                    painter.setClipRect(damageX, damageY, damageW, damageH);
+                    desktop.render(&painter);
+                    painter.clearClip();
+                    blitRect(damageX, damageY, damageW, damageH);
+                    if (mx >= damageX - 12 && mx < damageX + damageW + 12 &&
+                        my >= damageY - 12 && my < damageY + damageH + 12)
+                        cursorCovered = 1;
+                }
+                if (cursorCovered) cursorVisible = false;
+            }
+            if (keyboardWindowRender) {
+                QDesktopWindow *fw = desktop.focusedWindow();
+                if (fw && fw->isVisible()) {
+                    fw->renderContent(&painter);
+                    blitRect(fw->x() + QDesktopWindow::BORDER_W,
+                             fw->y() + QDesktopWindow::TITLE_H + QDesktopWindow::BORDER_W,
+                             fw->width() - 2 * QDesktopWindow::BORDER_W,
+                             fw->height() - QDesktopWindow::TITLE_H - 2 * QDesktopWindow::BORDER_W);
+                }
+            }
             // Redraw cursor
             drawCursor(mx, my);
             lcx = mx; lcy = my;
@@ -336,8 +396,13 @@ int main(void) {
             // later overwrite newly drawn window pixels.
             restoreCursorBg();
             QDesktopWindow *fw = desktop.focusedWindow();
-            if (fw && fw->isVisible())
-                fw->render(&painter);
+            if (fw && fw->isVisible()) {
+                fw->renderContent(&painter);
+                blitRect(fw->x() + QDesktopWindow::BORDER_W,
+                         fw->y() + QDesktopWindow::TITLE_H + QDesktopWindow::BORDER_W,
+                         fw->width() - 2 * QDesktopWindow::BORDER_W,
+                         fw->height() - QDesktopWindow::TITLE_H - 2 * QDesktopWindow::BORDER_W);
+            }
             drawCursor(mx, my);
             lcx = mx; lcy = my;
         }

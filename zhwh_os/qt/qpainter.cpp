@@ -15,6 +15,7 @@ QPainter::QPainter(uint32_t *framebuffer, int width, int height, int pitch)
     , m_color(COLOR_BLACK)
     , m_clipEnabled(false)
     , m_clipX(0), m_clipY(0), m_clipW(0), m_clipH(0)
+    , m_clipDepth(0)
 {
 }
 
@@ -43,18 +44,20 @@ void QPainter::fillRect(int x, int y, int w, int h) {
     if (y < 0) { h += y; y = 0; }
     if (x + w > m_width)  w = m_width  - x;
     if (y + h > m_height) h = m_height - y;
+    if (m_clipEnabled) {
+        int left = x > m_clipX ? x : m_clipX;
+        int top = y > m_clipY ? y : m_clipY;
+        int right = x + w < m_clipX + m_clipW ? x + w : m_clipX + m_clipW;
+        int bottom = y + h < m_clipY + m_clipH ? y + h : m_clipY + m_clipH;
+        x = left; y = top;
+        w = right > left ? right - left : 0;
+        h = bottom > top ? bottom - top : 0;
+    }
     if (w <= 0 || h <= 0) return;
 
-    for (int row = y; row < y + h; row++) {
-        if (m_clipEnabled && (row < m_clipY || row >= m_clipY + m_clipH)) {
-            // Entire row is outside clip — but we need per-pixel clip
-        }
-        for (int col = x; col < x + w; col++) {
-            if (!isClipped(col, row)) {
-                m_fb[row * m_pitchPx + col] = m_color;
-            }
-        }
-    }
+    for (int row = y; row < y + h; row++)
+        for (int col = x; col < x + w; col++)
+            m_fb[row * m_pitchPx + col] = m_color;
 }
 
 // ============================================================
@@ -147,15 +150,37 @@ void QPainter::clear(uint32_t color) {
 //  Clip
 // ============================================================
 void QPainter::setClipRect(int x, int y, int w, int h) {
+    if (m_clipDepth < (int)(sizeof(m_clipStack) / sizeof(m_clipStack[0]))) {
+        ClipState *saved = &m_clipStack[m_clipDepth++];
+        saved->enabled = m_clipEnabled;
+        saved->x = m_clipX; saved->y = m_clipY;
+        saved->w = m_clipW; saved->h = m_clipH;
+    }
+    if (m_clipEnabled) {
+        int left = x > m_clipX ? x : m_clipX;
+        int top = y > m_clipY ? y : m_clipY;
+        int rightA = x + w, rightB = m_clipX + m_clipW;
+        int bottomA = y + h, bottomB = m_clipY + m_clipH;
+        int right = rightA < rightB ? rightA : rightB;
+        int bottom = bottomA < bottomB ? bottomA : bottomB;
+        x = left; y = top;
+        w = right > left ? right - left : 0;
+        h = bottom > top ? bottom - top : 0;
+    }
     m_clipEnabled = true;
-    m_clipX = x;
-    m_clipY = y;
-    m_clipW = w;
-    m_clipH = h;
+    m_clipX = x; m_clipY = y; m_clipW = w; m_clipH = h;
 }
 
 void QPainter::clearClip() {
-    m_clipEnabled = false;
+    if (m_clipDepth > 0) {
+        const ClipState *saved = &m_clipStack[--m_clipDepth];
+        m_clipEnabled = saved->enabled;
+        m_clipX = saved->x; m_clipY = saved->y;
+        m_clipW = saved->w; m_clipH = saved->h;
+    } else {
+        m_clipEnabled = false;
+        m_clipX = m_clipY = m_clipW = m_clipH = 0;
+    }
 }
 
 bool QPainter::isClipped(int x, int y) const {

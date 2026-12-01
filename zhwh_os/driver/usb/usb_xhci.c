@@ -274,6 +274,14 @@ extern uint16_t vbe_get_pitch(void);
  * It is redrawn only when the stage changes, so the poll loop does not
  * repeatedly erase desktop pixels. */
 static int xhci_fb_stage = 0;
+static int xhci_fb_last_drawn_stage = -1;
+static int xhci_fb_boot_visible = 1;
+static int xhci_fb_last_brightness = -1;
+
+void xhci_fb_desktop_started(void)
+{
+    xhci_fb_boot_visible = 0;
+}
 
 void xhci_fb_set_stage(int stage)
 {
@@ -326,8 +334,10 @@ static void xhci_fb_heartbeat(uint32_t tick)
     uint16_t pitch = vbe_get_pitch();
     volatile uint8_t *fb = (volatile uint8_t *)0xF0000000u;
     static int logged = 0;
-    static int last_drawn_stage = -1;
     int stage;
+
+    if (!xhci_fb_boot_visible)
+        return;
 
     if (!logged) {
         logged = 1;
@@ -342,7 +352,9 @@ static void xhci_fb_heartbeat(uint32_t tick)
     {
         volatile uint32_t *p = (volatile uint32_t *)fb;
         uint32_t pitch_px = pitch / 4u;
-        uint32_t c = ((tick >> 12) & 1u) ? 0x00F0F0F0u : 0x00A0A0A0u;
+        extern uint32_t ticks;
+        int brightness = (int)((ticks / 25u) & 1u);
+        uint32_t c = brightness ? 0x00FFFFFFu : 0x00606060u;
 
         /* Top-right: boot stage (0-14 etc.). Keep one diagnostic number. */
     stage = xhci_fb_stage;
@@ -351,15 +363,29 @@ static void xhci_fb_heartbeat(uint32_t tick)
     if (stage > 99)
         stage = 99;
     /* Do not erase/repaint over the desktop on every xHCI poll iteration. */
-    if (stage == last_drawn_stage)
+    if (stage == xhci_fb_last_drawn_stage &&
+        brightness == xhci_fb_last_brightness)
         return;
-    last_drawn_stage = stage;
+    xhci_fb_last_drawn_stage = stage;
+    xhci_fb_last_brightness = brightness;
     (void)tick;
-    xhci_fb_fill_rect(p, pitch_px, (uint32_t)w - 116u, 4, 112, 86,
+    xhci_fb_fill_rect(p, pitch_px, (uint32_t)w - 124u, 4, 92, 86,
                       0x00101010u);
-        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 108u, 12, stage / 10, c);
-        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 60u, 12, stage % 10, c);
+        /* Keep both digits left of the top-right green boot square
+         * (which occupies the last 30 pixels of the framebuffer). */
+        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 116u, 12, stage / 10, c);
+        xhci_fb_draw_digit(p, pitch_px, (uint32_t)w - 76u, 12, stage % 10, c);
     }
+}
+
+/* Redraw the USB activity number after another boot diagnostic has painted
+ * the framebuffer (for example, the three corner color blocks).  The normal
+ * heartbeat skips unchanged stages to avoid touching desktop pixels, so an
+ * explicit boot-time redraw invalidates that cache. */
+void xhci_fb_redraw_stage(void)
+{
+    xhci_fb_last_drawn_stage = -1;
+    xhci_fb_heartbeat(0);
 }
 /* One eject attempt per boot for the AIC8800DC virtual CD-ROM, so a chip
  * that fails to switch cannot cause an enumeration/eject loop. */

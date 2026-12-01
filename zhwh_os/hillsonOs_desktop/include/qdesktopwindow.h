@@ -30,6 +30,7 @@ public:
     QWidget *content() const { return m_content; }
     void setTitle(const char *title);
     const char *title() const { return m_title; }
+    void renderContent(QPainter *painter);
 
     void paintEvent(QPainter *painter) override;
     const char *className() const override { return "QDesktopWindow"; }

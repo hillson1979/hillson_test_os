@@ -27,6 +27,7 @@ QDesktop::QDesktop(int fbWidth, int fbHeight)
     m_dragZone = QDesktopWindow::HIT_NONE;
     m_tickCount = 0;
     m_showDesktop = false;
+    m_damageCount = 0;
 
     for (int i = 0; i < MAX_WINDOWS; i++) m_windows[i] = nullptr;
 }
@@ -38,6 +39,50 @@ QDesktop::~QDesktop() {
 QDesktopWindow *QDesktop::window(int idx) const {
     if (idx < 0 || idx >= m_numWindows) return nullptr;
     return m_windows[idx];
+}
+
+void QDesktop::clearDamage() {
+    m_damageCount = 0;
+}
+
+bool QDesktop::takeDamage(int index, int *x, int *y, int *w, int *h) {
+    if (index < 0 || index >= m_damageCount) return false;
+    if (x) *x = m_damage[index].x;
+    if (y) *y = m_damage[index].y;
+    if (w) *w = m_damage[index].w;
+    if (h) *h = m_damage[index].h;
+    return true;
+}
+
+void QDesktop::addDamage(int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return;
+    for (int i = 0; i < m_damageCount; ++i) {
+        DamageRect *r = &m_damage[i];
+        if (x <= r->x + r->w && x + w >= r->x &&
+            y <= r->y + r->h && y + h >= r->y) {
+            int left = x < r->x ? x : r->x;
+            int top = y < r->y ? y : r->y;
+            int rightA = x + w, rightB = r->x + r->w;
+            int bottomA = y + h, bottomB = r->y + r->h;
+            int right = rightA > rightB ? rightA : rightB;
+            int bottom = bottomA > bottomB ? bottomA : bottomB;
+            r->x = left; r->y = top; r->w = right - left; r->h = bottom - top;
+            return;
+        }
+    }
+    if (m_damageCount < (int)(sizeof(m_damage) / sizeof(m_damage[0]))) {
+        DamageRect *r = &m_damage[m_damageCount++];
+        r->x = x; r->y = y; r->w = w; r->h = h;
+    } else {
+        DamageRect *r = &m_damage[0];
+        int left = x < r->x ? x : r->x;
+        int top = y < r->y ? y : r->y;
+        int rightA = x + w, rightB = r->x + r->w;
+        int bottomA = y + h, bottomB = r->y + r->h;
+        int right = rightA > rightB ? rightA : rightB;
+        int bottom = bottomA > bottomB ? bottomA : bottomB;
+        r->x = left; r->y = top; r->w = right - left; r->h = bottom - top;
+    }
 }
 
 QDesktopWindow *QDesktop::addWindow(const char *title, QWidget *content, int w, int h) {
@@ -65,6 +110,7 @@ QDesktopWindow *QDesktop::addWindow(const char *title, QWidget *content, int w, 
     win->setContent(content);
 
     m_windows[m_numWindows++] = win;
+    addDamage(wx, wy, w, h);
     focusWindow(win);
     return win;
 }
@@ -72,6 +118,8 @@ QDesktopWindow *QDesktop::addWindow(const char *title, QWidget *content, int w, 
 void QDesktop::removeWindow(QDesktopWindow *win) {
     for (int i = 0; i < m_numWindows; i++) {
         if (m_windows[i] == win) {
+            addDamage(win->x(), win->y(), win->width(), win->height());
+            addDamage(0, taskbarY(), m_width, TASKBAR_H);
             if (m_focusedWindow == win) m_focusedWindow = nullptr;
             // Shift remaining windows
             for (int j = i; j < m_numWindows - 1; j++)
@@ -97,14 +145,26 @@ void QDesktop::bringToFront(QDesktopWindow *win) {
 }
 
 void QDesktop::focusWindow(QDesktopWindow *win) {
-    if (m_focusedWindow) m_focusedWindow->setFocused(false);
+    bool changed = m_focusedWindow != win;
+    if (changed && m_focusedWindow)
+        addDamage(m_focusedWindow->x(), m_focusedWindow->y(),
+                  m_focusedWindow->width(),
+                  QDesktopWindow::TITLE_H + QDesktopWindow::BORDER_W);
+    if (changed && m_focusedWindow) m_focusedWindow->setFocused(false);
     m_focusedWindow = win;
-    if (m_focusedWindow) m_focusedWindow->setFocused(true);
+    if (m_focusedWindow && changed) {
+        m_focusedWindow->setFocused(true);
+        addDamage(m_focusedWindow->x(), m_focusedWindow->y(),
+                  m_focusedWindow->width(), m_focusedWindow->height());
+    }
+    if (changed) addDamage(0, taskbarY(), m_width, TASKBAR_H);
     bringToFront(win);
 }
 
 void QDesktop::minimizeWindow(QDesktopWindow *win) {
     if (!win) return;
+    addDamage(win->x(), win->y(), win->width(), win->height());
+    addDamage(0, taskbarY(), m_width, TASKBAR_H);
     win->hide();
     if (m_focusedWindow == win) {
         m_focusedWindow = nullptr;
@@ -119,7 +179,9 @@ void QDesktop::minimizeWindow(QDesktopWindow *win) {
 
 void QDesktop::maximizeWindow(QDesktopWindow *win) {
     if (!win) return;
+    addDamage(win->x(), win->y(), win->width(), win->height());
     win->toggleMaximize(m_width, m_height, TASKBAR_H);
+    addDamage(win->x(), win->y(), win->width(), win->height());
     focusWindow(win);
 }
 
@@ -153,6 +215,8 @@ void QDesktop::addIcon(int x, int y, const char *name, uint32_t color,
 
 void QDesktop::updateDrag(int mx, int my) {
     if (!m_dragging || !m_dragWindow) return;
+    int oldX = m_dragWindow->x(), oldY = m_dragWindow->y();
+    int oldW = m_dragWindow->width(), oldH = m_dragWindow->height();
     int dx = mx - m_dragStartX;
     int dy = my - m_dragStartY;
 
@@ -187,6 +251,12 @@ void QDesktop::updateDrag(int mx, int my) {
         if (nh < 150) nh = 150;
         m_dragWindow->setGeometry(nx, ny, nw, nh);
     }
+    if (oldX != m_dragWindow->x() || oldY != m_dragWindow->y() ||
+        oldW != m_dragWindow->width() || oldH != m_dragWindow->height()) {
+        addDamage(oldX, oldY, oldW, oldH);
+        addDamage(m_dragWindow->x(), m_dragWindow->y(),
+                  m_dragWindow->width(), m_dragWindow->height());
+    }
 }
 
 void QDesktop::toggleShowDesktop() {
@@ -194,6 +264,8 @@ void QDesktop::toggleShowDesktop() {
         // Restore all windows
         for (int i = 0; i < m_numWindows; i++) {
             if (m_windows[i] && m_savedWinVisible[i]) {
+                addDamage(m_windows[i]->x(), m_windows[i]->y(),
+                          m_windows[i]->width(), m_windows[i]->height());
                 m_windows[i]->setGeometry(m_savedWinX[i], m_savedWinY[i],
                                           m_savedWinW[i], m_savedWinH[i]);
                 m_windows[i]->show();
@@ -204,6 +276,8 @@ void QDesktop::toggleShowDesktop() {
         // Minimize all windows
         for (int i = 0; i < m_numWindows; i++) {
             if (m_windows[i]) {
+                addDamage(m_windows[i]->x(), m_windows[i]->y(),
+                          m_windows[i]->width(), m_windows[i]->height());
                 m_savedWinX[i] = m_windows[i]->x();
                 m_savedWinY[i] = m_windows[i]->y();
                 m_savedWinW[i] = m_windows[i]->width();
@@ -214,6 +288,7 @@ void QDesktop::toggleShowDesktop() {
         }
         m_showDesktop = true;
     }
+    addDamage(0, taskbarY(), m_width, TASKBAR_H);
 }
 
 bool QDesktop::handleMouse(int mx, int my, int buttons, bool *needRender) {
@@ -223,7 +298,6 @@ bool QDesktop::handleMouse(int mx, int my, int buttons, bool *needRender) {
         if (m_dragging) {
             m_dragging = false;
             m_dragWindow = nullptr;
-            *needRender = true;
         }
         return false;
     }
@@ -291,6 +365,7 @@ bool QDesktop::handleMouse(int mx, int my, int buttons, bool *needRender) {
             }
             bx += 124;
         }
+        addDamage(0, taskbarY(), m_width, TASKBAR_H);
         *needRender = true;
         return true;
     }
@@ -311,6 +386,7 @@ bool QDesktop::handleMouse(int mx, int my, int buttons, bool *needRender) {
         QDesktopWindow *win = m_windows[i];
         QDesktopWindow::HitZone zone = win->hitTest(mx, my);
         if (zone != QDesktopWindow::HIT_NONE) {
+            bool wasFocused = (win == m_focusedWindow);
             focusWindow(win);
 
             if (zone == QDesktopWindow::HIT_CLOSE) {
@@ -359,8 +435,8 @@ bool QDesktop::handleMouse(int mx, int my, int buttons, bool *needRender) {
                 return true;
             }
 
-            // Content area click — pass to content
-            *needRender = true;
+            // Clicking an already focused client area changes no painted state.
+            if (!wasFocused) *needRender = true;
             return true;
         }
     }

@@ -78,6 +78,44 @@ void *map_physical_scratch(uint32_t phys)
     return kernel_scratch_phys(phys);
 }
 
+/* Fatal-fault inspection only: no allocation or dynamic mapping. */
+int page_fault_probe(uint32_t cr3, uint32_t va, uint32_t *pde,
+                     uint32_t *pte, uint32_t *word)
+{
+    extern uint32_t kernel_page_directory_phys;
+    uint32_t saved_cr3, saved_flags, entry, pa;
+    uint32_t *scratch;
+    int ok = 0;
+    *pde = *pte = 0;
+    __asm__ volatile("pushfl; popl %0; cli; movl %%cr3, %1"
+                     : "=r"(saved_flags), "=r"(saved_cr3) :: "memory");
+    __asm__ volatile("movl %0, %%cr3" :: "r"(kernel_page_directory_phys) : "memory");
+    scratch = kernel_scratch_phys(cr3 & ~0xfffu);
+    if (!scratch) goto out;
+    entry = *pde = scratch[va >> 22];
+    if (!(entry & PAGE_PRESENT)) goto out;
+    if (entry & 0x80) {
+        pa = (entry & 0xffc00000u) | (va & 0x3fffffu);
+    } else {
+        scratch = kernel_scratch_phys(entry & ~0xfffu);
+        if (!scratch) goto out;
+        entry = *pte = scratch[(va >> 12) & 1023];
+        if (!(entry & PAGE_PRESENT)) goto out;
+        pa = (entry & ~0xfffu) | (va & 0xfffu);
+    }
+    ok = 1;
+    if (word) {
+        if ((va & 0xfff) > 4092) { ok = 0; goto out; }
+        scratch = kernel_scratch_phys(pa & ~0xfffu);
+        if (!scratch) { ok = 0; goto out; }
+        *word = *(uint32_t *)((uint8_t *)scratch + (pa & 0xfff));
+    }
+out:
+    __asm__ volatile("movl %0, %%cr3; pushl %1; popfl"
+                     :: "r"(saved_cr3), "r"(saved_flags) : "memory", "cc");
+    return ok;
+}
+
 // 在页目录 pde_phys 里，把 vaddr -> paddr 建立映射
 static void map_page_impl(uint32_t pde_phys, uint32_t vaddr, uint32_t paddr, uint32_t flags) {
     /* pde_phys is always a physical page-directory address.  User mappings

@@ -52,6 +52,8 @@ private:
     // Clip region
     bool m_clipEnabled;
     int  m_clipX, m_clipY, m_clipW, m_clipH;
+    struct ClipState { bool enabled; int x, y, w, h; } m_clipStack[8];
+    int m_clipDepth;
 };
 
 // Commonly used colors (XRGB8888)

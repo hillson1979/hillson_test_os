@@ -47,6 +47,9 @@ public:
     bool handleMouse(int mx, int my, int buttons, bool *needRender);
     void updateDrag(int mx, int my);
     bool isDragging() const { return m_dragging; }
+    void clearDamage();
+    int damageCount() const { return m_damageCount; }
+    bool takeDamage(int index, int *x, int *y, int *w, int *h);
     bool handleKey(int scancode, bool shift, bool *needRender);
     bool handleQtKey(int qtKey, int unicode, bool shift, bool *needRender);
 
@@ -66,6 +69,7 @@ public:
     int fbHeight() const { return m_height; }
 
 private:
+    void addDamage(int x, int y, int w, int h);
     void bringToFront(QDesktopWindow *win);
     void paintTaskbar(QPainter *painter);
     void paintIcons(QPainter *painter);
@@ -86,6 +90,9 @@ private:
     int  m_dragWinX, m_dragWinY, m_dragWinW, m_dragWinH;
     QDesktopWindow *m_dragWindow;
     QDesktopWindow::HitZone m_dragZone;
+    struct DamageRect { int x, y, w, h; };
+    DamageRect m_damage[8];
+    int m_damageCount;
 
     // Show desktop (minimize all)
     bool m_showDesktop;

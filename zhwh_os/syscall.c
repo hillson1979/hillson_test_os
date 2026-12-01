@@ -2121,6 +2121,14 @@ void syscall_dispatch(struct trapframe *tf) {
                 break;
             }
 
+            /* Hand the screen to the desktop without saving logs to USB. */
+            {
+                extern void boot_console_stop(void);
+                boot_console_stop();
+                extern void xhci_fb_desktop_started(void);
+                xhci_fb_desktop_started();
+            }
+
             if (!desktop_usb_runtime_started) {
                 extern void usb_msc_enable_runtime(int enabled);
                 extern void xhci_request_msc_port_rescan(void);

@@ -45,6 +45,21 @@ void QDesktopWindow::setFocused(bool f) {
     m_focused = f;
 }
 
+void QDesktopWindow::renderContent(QPainter *painter) {
+    int cx = m_x + BORDER_W;
+    int cy = m_y + TITLE_H + BORDER_W;
+    int cw = m_w - 2 * BORDER_W;
+    int ch = m_h - TITLE_H - 2 * BORDER_W;
+    painter->setClipRect(cx, cy, cw, ch);
+    painter->setColor(COLOR_WHITE);
+    painter->fillRect(cx, cy, cw, ch);
+    if (m_content && m_content->isVisible()) {
+        painter->setColor(COLOR_BLACK);
+        m_content->render(painter, cx, cy);
+    }
+    painter->clearClip();
+}
+
 void QDesktopWindow::toggleMaximize(int desktopWidth, int desktopHeight,
                                     int taskbarHeight) {
     if (!m_maximized) {
@@ -79,15 +94,6 @@ QDesktopWindow::HitZone QDesktopWindow::hitTest(int px, int py) const {
         ly >= closeY() && ly < closeY() + closeH())
         return HIT_MINIMIZE;
 
-    // Title bar
-    if (ly < TITLE_H + BORDER_W)
-        return HIT_TITLEBAR;
-
-    // Content area
-    if (lx >= BORDER_W && lx < m_w - BORDER_W &&
-        ly >= TITLE_H + BORDER_W && ly < m_h - BORDER_W)
-        return HIT_CONTENT;
-
     // Edges for resize (check corners first)
     bool onLeft  = (lx < EDGE_SZ);
     bool onRight = (lx >= m_w - EDGE_SZ);
@@ -102,6 +108,15 @@ QDesktopWindow::HitZone QDesktopWindow::hitTest(int px, int py) const {
     if (onBot)            return HIT_EDGE_S;
     if (onLeft)           return HIT_EDGE_W;
     if (onRight)          return HIT_EDGE_E;
+
+    // Title bar
+    if (ly < TITLE_H + BORDER_W)
+        return HIT_TITLEBAR;
+
+    // Content area
+    if (lx >= BORDER_W && lx < m_w - BORDER_W &&
+        ly >= TITLE_H + BORDER_W && ly < m_h - BORDER_W)
+        return HIT_CONTENT;
 
     return HIT_CONTENT;
 }
@@ -142,26 +157,12 @@ void QDesktopWindow::paintEvent(QPainter *painter) {
     painter->drawLine(cx + 14, cy + 5, cx + 6, cy + 13);
 
     // Border
-    uint32_t borderColor = m_focused ? 0x004080FF : 0x00606060;
+    uint32_t borderColor = 0x00606060;
     painter->setColor(borderColor);
     painter->fillRect(x, y, m_w, BORDER_W);
     painter->fillRect(x, y + m_h - BORDER_W, m_w, BORDER_W);
     painter->fillRect(x, y, BORDER_W, m_h);
     painter->fillRect(x + m_w - BORDER_W, y, BORDER_W, m_h);
 
-    // Content area background
-    painter->setColor(COLOR_WHITE);
-    int cx2 = x + BORDER_W;
-    int cy2 = y + TITLE_H + BORDER_W;
-    int cw2 = m_w - 2*BORDER_W;
-    int ch2 = m_h - TITLE_H - 2*BORDER_W;
-    painter->fillRect(cx2, cy2, cw2, ch2);
-
-    // Render content widget
-    if (m_content && m_content->isVisible()) {
-        painter->setClipRect(cx2, cy2, cw2, ch2);
-        painter->setColor(COLOR_BLACK);
-        m_content->render(painter, cx2, cy2);
-        painter->clearClip();
-    }
+    renderContent(painter);
 }
