@@ -75,7 +75,7 @@ static void launchTerminal(void *userData) {
 
 static void launchAIAssistant(void *userData) {
     if (!g_desktop) return;
-    if (focusExistingWindow("Hillson AI Assistant")) return;
+    if (focusExistingWindow("Hillson AI Terminal")) return;
     createAIAssistantApp(g_desktop);
 }
 

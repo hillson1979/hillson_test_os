@@ -5,12 +5,15 @@
 
 typedef struct {
     int n_vocab, n_embd, n_head, n_head_kv, n_layer, n_ff, n_ctx;
+    int eos_token_id;
     float norm_eps, rope_theta;
+    float embedding_scale, residual_scale, logit_scale;
 
     /* Model weights (pointers into GGUF memory) */
     void *tok_embeddings;   /* [n_vocab, n_embd] */
     void *output_norm;      /* [n_embd] */
     void *output_weight;    /* [n_vocab, n_embd] */
+    uint32_t tok_embeddings_type, output_norm_type, output_weight_type;
 
     /* Per-layer weights */
     void **attn_norm;      /* [n_layer][n_embd] */
@@ -22,6 +25,9 @@ typedef struct {
     void **ffn_gate;       /* [n_layer][n_ff, n_embd] */
     void **ffn_up;         /* [n_layer][n_ff, n_embd] */
     void **ffn_down;       /* [n_layer][n_embd, n_ff] */
+    uint32_t *attn_norm_type, *attn_q_type, *attn_k_type, *attn_v_type;
+    uint32_t *attn_o_type, *ffn_norm_type, *ffn_gate_type, *ffn_up_type;
+    uint32_t *ffn_down_type;
 
     /* KV cache */
     uint16_t **k_cache;    /* F16 [n_layer][n_ctx, n_head_kv * head_dim] */

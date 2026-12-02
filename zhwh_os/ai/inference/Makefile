@@ -6,7 +6,7 @@ CFLAGS = -m32 -O2 -Wall -ffreestanding -nostdlib -nostdinc \
          -mno-tls-direct-seg-refs -mno-sse -mno-sse2 -mno-sse3 \
          -mno-ssse3 -mno-mmx -mno-3dnow -mno-avx -mfpmath=387
 INC = -I../../include -Iinclude -I.
-SRC = infer.c ggml/gguf.c ggml/matmul.c transformer.c
+SRC = infer.c ggml/gguf.c ggml/matmul.c tokenizer.c transformer.c
 OBJ = $(addprefix build/,$(SRC:.c=.o))
 TARGET = ai.elf
 LIBGCC := $(shell $(CC) -m32 -print-libgcc-file-name)
@@ -14,6 +14,21 @@ OSLIB = build/libuser_ai.o
 
 .PHONY: all clean
 all: $(TARGET)
+
+.PHONY: test-quant clean-test-quant
+test-quant:
+	$(CC) -O2 -Wall -Wextra -Werror -Iinclude -o build/test_quant \
+		test_quant.c ggml/matmul.c -lm
+	./build/test_quant
+	$(CC) -O2 -Wall -Wextra -Werror -DGGUF_TOKENIZER_HOST_TEST -Iinclude -o build/test_tokenizer \
+		test_tokenizer.c tokenizer.c
+	./build/test_tokenizer
+	$(CC) -O2 -Wall -Wextra -Werror -DGGUF_HOST_TEST -DGGUF_TOKENIZER_HOST_TEST \
+		-Iinclude -o build/test_gguf_host test_gguf_host.c ggml/gguf.c tokenizer.c ggml/matmul.c -lm
+	./build/test_gguf_host ../models/granite.gguf
+
+clean-test-quant:
+	rm -f build/test_quant build/test_tokenizer build/test_gguf_host
 
 $(TARGET): $(OBJ) $(OSLIB) ../../user/ts.ld
 	$(CC) -m32 -nostdlib -static -no-pie -T ../../user/ts.ld \

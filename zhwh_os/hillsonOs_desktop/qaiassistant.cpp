@@ -63,7 +63,7 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_command[0] = 0;
     appendLine("HILLSON OS AI ASSISTANT 0.1");
     appendLine("Native desktop panel | i386 user space");
-    appendLine("Model backend: not connected yet");
+    appendLine("Model file: not loaded (inference backend pending)");
     appendLine("Type help for available commands.");
     if (!g_orchestratorReady) {
         ai_orch_init();
@@ -329,7 +329,6 @@ void QIAssistant::paintEvent(QPainter *painter)
     painter->clearClip();
 
     painter->setColor(0x00FFFFFF);
-    painter->drawLine(x + 4, y + m_h - 18, x + m_w - 8, y + m_h - 18);
     painter->setColor(0x0000FF80);
     painter->drawText(x + 8, y + m_h - 14, ">");
     painter->drawText(x + 20, y + m_h - 14, m_command);
@@ -340,8 +339,8 @@ QDesktopWindow *createAIAssistantApp(QDesktop *desktop)
     if (!desktop) return nullptr;
     QIAssistant *app = new QIAssistant(nullptr, "ai-assistant");
     app->setGeometry(0, 0, 700 - 2 * QDesktopWindow::BORDER_W,
-                     480 - QDesktopWindow::TITLE_H - 3 * QDesktopWindow::BORDER_W);
-    return desktop->addWindow("Hillson AI Assistant", app, 700, 480);
+                     420 - QDesktopWindow::TITLE_H - 3 * QDesktopWindow::BORDER_W);
+    return desktop->addWindow("Hillson AI Terminal", app, 700, 420);
 }
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey, int unicode, bool shift)

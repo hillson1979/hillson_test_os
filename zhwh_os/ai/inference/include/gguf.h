@@ -27,7 +27,7 @@ typedef struct {
     char     name[128];
     uint32_t n_dims;
     uint64_t shape[4];
-    uint32_t ggml_type;   /* 0=F32, 1=F16, 2=Q4_0, ..., 10=Q4_K_M */
+    uint32_t ggml_type;   /* GGML tensor type id */
     uint64_t offset;       /* byte offset to tensor data in file */
 } gguf_tensor_t;
 
@@ -38,6 +38,7 @@ typedef struct {
     uint32_t version;
     uint64_t n_tensors;
     uint64_t n_kv;
+    uint32_t alignment;
 
     /* Model metadata */
     char     name[64];      /* "Granite 3.0 Nano" */
@@ -50,18 +51,31 @@ typedef struct {
     uint32_t n_ff;
     uint32_t n_ctx;          /* max context length */
     float    f_norm_eps;
+    float    f_rope_theta;
+    float    f_embedding_scale;
+    float    f_residual_scale;
+    float    f_logit_scale;
     uint32_t bos_token_id;
     uint32_t eos_token_id;
+    char **vocab;
+    uint32_t n_merges;
+    char **merges;
 
     /* Tensor info array */
     gguf_tensor_t *tensors;
     uint8_t *data;           /* mmap'd data or NULL if using file reads */
     uint64_t data_offset;    /* aligned absolute file offset of tensor data */
+    uint64_t data_size;      /* bytes available in tensor data section */
 } gguf_ctx_t;
 
 /* API */
 int  gguf_open(const char *path, gguf_ctx_t *ctx);
 void gguf_close(gguf_ctx_t *ctx);
 int  gguf_get_tensor(gguf_ctx_t *ctx, const char *name, void **data, uint64_t *nbytes);
+uint64_t gguf_tensor_nbytes(uint32_t type, const uint64_t *shape, uint32_t n_dims);
+void gguf_log_event(const char *message);
+int gguf_tokenize(const gguf_ctx_t *ctx, const char *text, int *ids, int capacity);
+int gguf_decode_tokens(const gguf_ctx_t *ctx, const int *ids, int count,
+                       char *output, int output_capacity);
 
 #endif

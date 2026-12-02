@@ -8,6 +8,7 @@
 #include "qdesktop.h"
 #include "qdesktopwindow.h"
 #include "qpainter.h"
+#include "qaiassistant.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
@@ -36,6 +37,7 @@ void exit(int code);
 }
 
 #define TERM_BUF_MAX 131072
+static QDesktop *g_terminalDesktop;
 
 // PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
 static char sc2a(int sc, bool sh) {
@@ -227,6 +229,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  usb log       - show USB driver log\n");
         appendOutput("  usb log display on|off - control USB log desktop output\n");
         appendOutput("  usb log save  - save USB driver log to /usb/USB.log\n");
+        appendOutput("  ai file load  - open the AI terminal (GGUF loading pending)\n");
         appendOutput("  ai log save   - save AI runtime log to /usb/AI.log\n");
         appendOutput("  usb status    - show asynchronous USB state\n");
         appendOutput("  net.if  - ifconfig\n");
@@ -578,31 +581,23 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("Unknown net command\n");
         return;
     }
-    if (cmd[0]=='a' && cmd[1]=='i' && (cmd[2]==0 || cmd[2]==' ')) {
-        const char *a = cmd + 2; while (*a == ' ') a++;
-        if (!*a) {
-            appendOutput("usage: ai <prompt>\n");
-            return;
-        }
-        static char ai_arg[128];
-        int ai_len = 0;
-        while (a[ai_len] && ai_len < 127) {
-            ai_arg[ai_len] = a[ai_len];
-            ai_len++;
-        }
-        ai_arg[ai_len] = 0;
-        appendOutput("ai: "); appendOutput(ai_arg); appendOutput("\n");
-        int pid = spawn("/boot/ai.elf", ai_arg);
-        if (pid < 0)
-            pid = spawn("/ai.elf", ai_arg);
-        if (pid > 0) {
-            char pidbuf[16];
-            decstr(pid, pidbuf);
-            appendOutput("ai started pid=");
-            appendOutput(pidbuf);
-            appendOutput(" (see serial output)\n");
+    if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' &&
+        cmd[3]=='f' && cmd[4]=='i' && cmd[5]=='l' && cmd[6]=='e' && cmd[7]==' ') {
+        const char *action = cmd + 8;
+        while (*action == ' ') action++;
+        if (action[0]=='l' && action[1]=='o' && action[2]=='a' &&
+            action[3]=='d' && action[4]==0) {
+            QDesktopWindow *win = g_terminalDesktop
+                ? g_terminalDesktop->findWindowByTitle("Hillson AI Terminal") : nullptr;
+            if (!win && g_terminalDesktop) win = createAIAssistantApp(g_terminalDesktop);
+            if (win) {
+                g_terminalDesktop->focusWindow(win);
+                appendOutput("AI terminal opened. GGUF loading is not connected yet; no load progress is available.\n");
+            } else {
+                appendOutput("Could not open AI terminal.\n");
+            }
         } else {
-            appendOutput("ai spawn failed: /boot/ai.elf and /ai.elf not found or not executable\n");
+            appendOutput("Usage: ai file load\n");
         }
         return;
     }
@@ -953,6 +948,7 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
 }
 
 QDesktopWindow *createTerminalApp(QDesktop *desktop) {
+    g_terminalDesktop = desktop;
     int ww = 700, wh = 420;
     QTerminal *term = new QTerminal(nullptr, "terminal");
     term->setGeometry(0, 0,
