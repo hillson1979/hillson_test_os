@@ -32,7 +32,7 @@ void QPainter::setColor(uint32_t rgba) {
 void QPainter::drawPixel(int x, int y) {
     if (x < 0 || x >= m_width || y < 0 || y >= m_height) return;
     if (isClipped(x, y)) return;
-    m_fb[y * m_pitchPx + x] = m_color;
+    m_fb[(y - m_originY) * m_pitchPx + x] = m_color;
 }
 
 // ============================================================
@@ -57,7 +57,7 @@ void QPainter::fillRect(int x, int y, int w, int h) {
 
     for (int row = y; row < y + h; row++)
         for (int col = x; col < x + w; col++)
-            m_fb[row * m_pitchPx + col] = m_color;
+            m_fb[(row - m_originY) * m_pitchPx + col] = m_color;
 }
 
 // ============================================================
@@ -140,10 +140,10 @@ int QPainter::textWidth(const char *text) const {
 //  Full screen
 // ============================================================
 void QPainter::clear(uint32_t color) {
-    int total = m_pitchPx * m_height;
-    for (int i = 0; i < total; i++) {
-        m_fb[i] = color;
-    }
+    uint32_t saved = m_color;
+    m_color = color;
+    fillRect(0, 0, m_width, m_height);
+    m_color = saved;
 }
 
 // ============================================================

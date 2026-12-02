@@ -35,6 +35,7 @@ static uint32_t graph_trace_clock(void)
 #define SYS_USB_LOG_DISPLAY 86
 #define SYS_AI_LOG_APPEND 91
 #define SYS_AI_LOG_SAVE 92
+#define SYS_REBOOT 93
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
 #define SYS_GRAPH_PRESENT 88
 
@@ -2969,6 +2970,27 @@ void syscall_dispatch(struct trapframe *tf) {
             tf->eax = fat32_save_ai_log();
             printf("[syscall] AI log save %s to /usb/AI.log\n",
                    tf->eax == 0 ? "OK" : "failed");
+            break;
+        }
+        case SYS_REBOOT: {
+            uint32_t flags;
+            printf("[power] reboot requested\n");
+            __asm__ volatile("pushfl; popl %0; cli" : "=r"(flags) :: "memory");
+            unsigned int wait;
+            for (wait = 0; wait < 1000000; ++wait) {
+                if (!(inb(0x64) & 0x02)) break;
+                __asm__ volatile("pause");
+            }
+            if (wait < 1000000) outb(0x64, 0xFE);
+            for (wait = 0; wait < 1000000; ++wait)
+                __asm__ volatile("pause");
+            /* Common PC chipset full-reset control, used if 8042 reset failed. */
+            outb(0xCF9, 0x02);
+            outb(0xCF9, 0x06);
+            for (wait = 0; wait < 1000000; ++wait)
+                __asm__ volatile("pause");
+            __asm__ volatile("pushl %0; popfl" :: "r"(flags) : "memory", "cc");
+            tf->eax = -1;
             break;
         }
         case SYS_USB_STATUS: {

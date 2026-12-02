@@ -84,6 +84,9 @@ extern "C" void sysinfo_refresh(void *w);
 
 int g_lastScancode = 0;  // for qdesktop debug display
 
+// Bounded offscreen strip; independent of screen height and the C++ heap.
+static uint32_t paintStrip[4096 * 16];
+
 int main(void) {
     // Get framebuffer info
     fb_info_t fb;
@@ -100,9 +103,11 @@ int main(void) {
     }
 
     int pp = fb.pitch / 4;
-    // Draw directly to the mapped framebuffer. A full-screen 32-bit backbuffer
-    // can consume several MiB and prevent this small user process from starting.
-    QPainter painter(fb_virt, fb.width, fb.height, fb.pitch);
+    if (fb.width > 4096 || fb.pitch < fb.width * 4) {
+        printf("DESKTOP: Unsupported framebuffer dimensions!\n");
+        return -1;
+    }
+    QPainter painter(paintStrip, fb.width, fb.height, fb.width * 4);
 
     auto blitRect = [&](int x, int y, int w, int h) {
         if (x < 0) { w += x; x = 0; }
@@ -112,14 +117,37 @@ int main(void) {
         if (w <= 0 || h <= 0) return;
         for (int row = y; row < y + h; ++row) {
             uint32_t *dst = fb_virt + row * pp + x;
-            const uint32_t *src = fb_virt + row * pp + x;
-            for (int col = 0; col < w; ++col) dst[col] = src[col];
+            const uint32_t *src = paintStrip + (row - y) * fb.width + x;
+            for (int col = 0; col < w; ++col)
+                if (dst[col] != src[col]) dst[col] = src[col];
         }
     };
 
     // Create desktop
     QDesktop desktop(fb.width, fb.height);
     g_desktop = &desktop;
+
+    auto renderRegion = [&](int x, int y, int w, int h, bool contentOnly) {
+        if (x < 0) { w += x; x = 0; }
+        if (y < 0) { h += y; y = 0; }
+        if (x + w > (int)fb.width) w = fb.width - x;
+        if (y + h > (int)fb.height) h = fb.height - y;
+        if (w <= 0 || h <= 0) return;
+        for (int top = y; top < y + h; top += 16) {
+            int rows = y + h - top;
+            if (rows > 16) rows = 16;
+            painter.setSurfaceOriginY(top);
+            painter.setClipRect(x, top, w, rows);
+            if (contentOnly) {
+                QDesktopWindow *fw = desktop.focusedWindow();
+                if (fw && fw->isVisible()) fw->renderContent(&painter);
+            } else {
+                desktop.render(&painter);
+            }
+            painter.clearClip();
+            blitRect(x, top, w, rows);
+        }
+    };
 
     // Add desktop icons
     desktop.addIcon(20, 20,  "Term",    0x0040A0A0, launchTerminal,   nullptr);
@@ -186,7 +214,7 @@ int main(void) {
     };
 
     // Initial render
-    desktop.render(&painter);
+    renderRegion(0, 0, fb.width, fb.height, false);
 
     // Initial cursor
     drawCursor(mx, my);
@@ -360,18 +388,14 @@ int main(void) {
             int damageX, damageY, damageW, damageH;
             int damageCount = desktop.damageCount();
             if (damageCount == 0) {
-                desktop.render(&painter);
-                blitRect(0, 0, fb.width, fb.height);
+                renderRegion(0, 0, fb.width, fb.height, false);
             } else {
                 int cursorCovered = 0;
                 for (int i = 0; i < damageCount; ++i) {
                     if (!desktop.takeDamage(i, &damageX, &damageY,
                                             &damageW, &damageH))
                         continue;
-                    painter.setClipRect(damageX, damageY, damageW, damageH);
-                    desktop.render(&painter);
-                    painter.clearClip();
-                    blitRect(damageX, damageY, damageW, damageH);
+                    renderRegion(damageX, damageY, damageW, damageH, false);
                     if (mx >= damageX - 12 && mx < damageX + damageW + 12 &&
                         my >= damageY - 12 && my < damageY + damageH + 12)
                         cursorCovered = 1;
@@ -381,11 +405,10 @@ int main(void) {
             if (keyboardWindowRender) {
                 QDesktopWindow *fw = desktop.focusedWindow();
                 if (fw && fw->isVisible()) {
-                    fw->renderContent(&painter);
-                    blitRect(fw->x() + QDesktopWindow::BORDER_W,
+                    renderRegion(fw->x() + QDesktopWindow::BORDER_W,
                              fw->y() + QDesktopWindow::TITLE_H + QDesktopWindow::BORDER_W,
                              fw->width() - 2 * QDesktopWindow::BORDER_W,
-                             fw->height() - QDesktopWindow::TITLE_H - 2 * QDesktopWindow::BORDER_W);
+                             fw->height() - QDesktopWindow::TITLE_H - 2 * QDesktopWindow::BORDER_W, true);
                 }
             }
             // Redraw cursor
@@ -397,11 +420,10 @@ int main(void) {
             restoreCursorBg();
             QDesktopWindow *fw = desktop.focusedWindow();
             if (fw && fw->isVisible()) {
-                fw->renderContent(&painter);
-                blitRect(fw->x() + QDesktopWindow::BORDER_W,
+                renderRegion(fw->x() + QDesktopWindow::BORDER_W,
                          fw->y() + QDesktopWindow::TITLE_H + QDesktopWindow::BORDER_W,
                          fw->width() - 2 * QDesktopWindow::BORDER_W,
-                         fw->height() - QDesktopWindow::TITLE_H - 2 * QDesktopWindow::BORDER_W);
+                         fw->height() - QDesktopWindow::TITLE_H - 2 * QDesktopWindow::BORDER_W, true);
             }
             drawCursor(mx, my);
             lcx = mx; lcy = my;

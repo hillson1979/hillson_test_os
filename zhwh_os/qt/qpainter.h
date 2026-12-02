@@ -37,6 +37,7 @@ public:
     // --- Clip ---
     void setClipRect(int x, int y, int w, int h);
     void clearClip();
+    void setSurfaceOriginY(int y) { m_originY = y; }
 
 private:
     void drawChar(int x, int y, char ch);
@@ -54,6 +55,7 @@ private:
     int  m_clipX, m_clipY, m_clipW, m_clipH;
     struct ClipState { bool enabled; int x, y, w, h; } m_clipStack[8];
     int m_clipDepth;
+    int m_originY = 0;
 };
 
 // Commonly used colors (XRGB8888)

@@ -184,6 +184,21 @@ void QTerminal::runBuiltin(const char *cmd) {
     while (*cmd == ' ') cmd++;
     if (!*cmd) return;
 
+    const char *rebootCommand = "reboot";
+    int rebootLen = 0;
+    while (rebootCommand[rebootLen] && cmd[rebootLen] == rebootCommand[rebootLen])
+        ++rebootLen;
+    if (!rebootCommand[rebootLen]) {
+        const char *arg = cmd + rebootLen;
+        while (*arg == ' ') ++arg;
+        if (!*arg) {
+            int result;
+            __asm__ volatile("int $0x80" : "=a"(result) : "a"(93) : "memory", "cc");
+            appendOutput("Reboot failed: hardware reset did not complete.\n");
+            return;
+        }
+    }
+
     if (cmd[0]=='l' && cmd[1]=='s' && (cmd[2]==0 || cmd[2]==' ')) {
         const char *a = cmd + 2;
         while (*a == ' ') a++;
@@ -201,6 +216,7 @@ void QTerminal::runBuiltin(const char *cmd) {
     }
     if (cmd[0]=='h' && cmd[1]=='e' && cmd[2]=='l' && cmd[3]=='p') {
         appendOutput("Commands:\n");
+        appendOutput("  reboot         - restart the computer immediately\n");
         appendOutput("  help ls lspci net usb mem fb clear echo exec java log cat\n");
         appendOutput("  log            - show kernel log\n");
         appendOutput("  log usb        - show recent USB driver log\n");
