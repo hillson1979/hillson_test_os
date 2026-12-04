@@ -11,6 +11,9 @@ public:
     void paintEvent(QPainter *painter) override;
     const char *className() const override { return "QIAssistant"; }
     bool keyPressQt(int qtKey, int unicode, bool shift);
+    void reportLoadProgress(uint32_t percent);
+    void beginLoadProgress();
+    void endLoadProgress(bool success);
 private:
     void append(const char *text);
     void appendLine(const char *text);
@@ -25,6 +28,8 @@ private:
     char m_command[192];
     int m_commandLen;
     int m_scrollOffset;
+    uint32_t m_loadPercent;
+    bool m_loadActive;
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,

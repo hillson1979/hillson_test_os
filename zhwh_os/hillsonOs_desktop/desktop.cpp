@@ -34,6 +34,93 @@ static void yield_cpu() {
     __asm__ volatile("int $0x80"::"a"(SYS_YIELD):"memory","cc");
 }
 
+struct ai_load_pump_state {
+    QDesktop *desktop;
+    fb_info_t *fb;
+    uint32_t *fb_virt;
+    int pitch_pixels;
+    int *mx, *my, *lcx, *lcy;
+    bool *cursor_visible;
+    int *cursor_bg_x, *cursor_bg_y;
+    uint32_t *cursor_bg;
+    QPainter *painter;
+    uint32_t *paint_strip;
+    uint32_t last_percent;
+};
+static ai_load_pump_state *g_ai_load_pump_state;
+
+extern "C" void desktop_ai_load_pump(uint32_t percent) {
+    ai_load_pump_state *s = g_ai_load_pump_state;
+    if (!s || !s->desktop) return;
+    yield_cpu();
+
+    input_event_t ev;
+    int got_input = 0;
+    while (read_input(&ev, 2) == 1) {
+        got_input = 1;
+        if (*s->cursor_visible) {
+            for (int dy = -12; dy <= 12; ++dy)
+                for (int dx = -12; dx <= 12; ++dx) {
+                    int x = *s->cursor_bg_x + dx, y = *s->cursor_bg_y + dy;
+                    int i = (dy + 12) * 25 + dx + 12;
+                    if (x >= 0 && x < (int)s->fb->width && y >= 0 && y < (int)s->fb->height)
+                        s->fb_virt[y * s->pitch_pixels + x] = s->cursor_bg[i];
+                }
+            *s->cursor_visible = false;
+        }
+        *s->mx = ev.x; *s->my = ev.y;
+        if (*s->mx < 0) *s->mx = 0;
+        if (*s->my < 0) *s->my = 0;
+        if (*s->mx >= (int)s->fb->width) *s->mx = (int)s->fb->width - 1;
+        if (*s->my >= (int)s->fb->height) *s->my = (int)s->fb->height - 1;
+        bool ignored = false;
+        s->desktop->handleMouse(*s->mx, *s->my, (int)ev.pressed, &ignored);
+        if (s->desktop->isDragging()) s->desktop->updateDrag(*s->mx, *s->my);
+    }
+
+    /* Repaint after mouse events or a changed progress value, but do not
+     * repaint the entire desktop for every small USB read. */
+    if (!got_input && s->last_percent == percent) return;
+    s->last_percent = percent;
+    int width = (int)s->fb->width, height = (int)s->fb->height;
+    for (int top = 0; top < height; top += 16) {
+        int rows = height - top;
+        if (rows > 16) rows = 16;
+        s->painter->setSurfaceOriginY(top);
+        s->painter->setClipRect(0, top, width, rows);
+        s->desktop->render(s->painter);
+        s->painter->clearClip();
+        for (int row = 0; row < rows; ++row) {
+            uint32_t *dst = s->fb_virt + (top + row) * s->pitch_pixels;
+            const uint32_t *src = s->paint_strip + row * width;
+            for (int col = 0; col < width; ++col)
+                if (dst[col] != src[col]) dst[col] = src[col];
+        }
+    }
+
+    *s->cursor_bg_x = *s->mx; *s->cursor_bg_y = *s->my;
+    for (int dy = -12; dy <= 12; ++dy)
+        for (int dx = -12; dx <= 12; ++dx) {
+            int x = *s->mx + dx, y = *s->my + dy;
+            int i = (dy + 12) * 25 + dx + 12;
+            s->cursor_bg[i] = (x >= 0 && x < width && y >= 0 && y < height)
+                ? s->fb_virt[y * s->pitch_pixels + x] : 0;
+        }
+    for (int dy = -12; dy <= 12; ++dy)
+        if (*s->my + dy >= 0 && *s->my + dy < height)
+            s->fb_virt[(*s->my + dy) * s->pitch_pixels + *s->mx] = 0x00FFFFFF;
+    for (int dx = -12; dx <= 12; ++dx)
+        if (*s->mx + dx >= 0 && *s->mx + dx < width)
+            s->fb_virt[*s->my * s->pitch_pixels + *s->mx + dx] = 0x00FFFFFF;
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx)
+            if (*s->my + dy >= 0 && *s->my + dy < height &&
+                *s->mx + dx >= 0 && *s->mx + dx < width)
+                s->fb_virt[(*s->my + dy) * s->pitch_pixels + *s->mx + dx] = 0x00FFFF00;
+    *s->cursor_visible = true;
+    *s->lcx = *s->mx; *s->lcy = *s->my;
+}
+
 // Qt keyboard handler — replaces manual scancode parsing
 static QHillsonKeyboardHandler g_kbd;
 
@@ -212,6 +299,13 @@ int main(void) {
                     fb_virt[(cy+dy)*pp + cx+dx] = 0x00FFFF00;
         cursorVisible = true;
     };
+
+    ai_load_pump_state pumpState = {
+        &desktop, &fb, fb_virt, pp, &mx, &my, &lcx, &lcy,
+        &cursorVisible, &cursorBgX, &cursorBgY, cursorBg,
+        &painter, paintStrip, 0xFFFFFFFFu
+    };
+    g_ai_load_pump_state = &pumpState;
 
     // Initial render
     renderRegion(0, 0, fb.width, fb.height, false);

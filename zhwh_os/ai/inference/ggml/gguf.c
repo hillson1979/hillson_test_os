@@ -36,6 +36,16 @@ void gguf_log_event(const char *message) {
 #endif
 }
 
+static void log_path_status(const char *status, const char *path) {
+    char message[256];
+    uint32_t p = 0;
+    while (*status && p + 1 < sizeof(message)) message[p++] = *status++;
+    while (*path && p + 2 < sizeof(message)) message[p++] = *path++;
+    message[p++] = '\n';
+    message[p] = 0;
+    gguf_log_event(message);
+}
+
 static char *heap_next, *heap_end;
 static void *gguf_alloc(uint32_t size) {
     uint32_t aligned = (size + 15u) & ~15u;
@@ -222,13 +232,17 @@ int gguf_open(const char *path, gguf_ctx_t *ctx) {
     ctx->fd = -1;
     ctx->alignment = 32;
     gguf_log_event("[GGUF] parser start\n");
+    log_path_status("[GGUF] requested path: ", path ? path : "(null)");
     int fd = open(path, 0);
     if (fd < 0) {
         printf("[GGUF] cannot open %s\n", path);
-        gguf_log_event("[GGUF] model open failed\n");
+        log_path_status("[GGUF] open failed: ", path);
         return -1;
     }
     ctx->fd = fd;
+    gguf_log_event("[GGUF] file opened; reading header\n");
+    const char *fail_stage = "header";
+    uint64_t fail_index = 0;
     uint8_t hdr[24];
     if (read_exact(fd, hdr, sizeof(hdr)) < 0 || u32le(hdr) != GGUF_MAGIC) goto fail;
     ctx->version = u32le(hdr + 4);
@@ -238,7 +252,9 @@ int gguf_open(const char *path, gguf_ctx_t *ctx) {
     printf("[GGUF] v%d, %lld tensors, %lld kv\n", ctx->version,
            (long long)ctx->n_tensors, (long long)ctx->n_kv);
 
+    fail_stage = "metadata";
     for (uint64_t i = 0; i < ctx->n_kv; i++) {
+        fail_index = i;
         char key[256], value[256];
         uint32_t type;
         if (read_string(fd, key, sizeof(key), 0) < 0 || read_u32(fd, &type) < 0 || type > GGUF_TYPE_FLOAT64) goto fail;
@@ -253,7 +269,9 @@ int gguf_open(const char *path, gguf_ctx_t *ctx) {
     ctx->tensors = (gguf_tensor_t *)gguf_alloc((uint32_t)(sizeof(gguf_tensor_t) * ctx->n_tensors));
     if (!ctx->tensors) goto fail;
     memset(ctx->tensors, 0, sizeof(gguf_tensor_t) * (uint32_t)ctx->n_tensors);
+    fail_stage = "tensor index";
     for (uint64_t i = 0; i < ctx->n_tensors; i++) {
+        fail_index = i;
         gguf_tensor_t *t = &ctx->tensors[i];
         uint8_t dims[4], raw[8];
         if (read_string(fd, t->name, sizeof(t->name), 0) < 0 || read_exact(fd, dims, 4) < 0) goto fail;
@@ -268,6 +286,7 @@ int gguf_open(const char *path, gguf_ctx_t *ctx) {
         if (read_exact(fd, raw, 8) < 0) goto fail;
         t->offset = u64le(raw);
     }
+    fail_stage = "file/data offsets";
     int pos = lseek(fd, 0, 1);
     if (pos < 0) goto fail;
     ctx->data_offset = ((uint64_t)(uint32_t)pos + ctx->alignment - 1u) & ~((uint64_t)ctx->alignment - 1u);
@@ -275,7 +294,9 @@ int gguf_open(const char *path, gguf_ctx_t *ctx) {
     int file_end = lseek(fd, 0, 1);
     if (file_end < 0 || (uint64_t)(uint32_t)file_end < ctx->data_offset) goto fail;
     ctx->data_size = (uint64_t)(uint32_t)file_end - ctx->data_offset;
+    fail_stage = "tensor bounds";
     for (uint64_t i = 0; i < ctx->n_tensors; i++) {
+        fail_index = i;
         gguf_tensor_t *t = &ctx->tensors[i];
         uint64_t bytes = gguf_tensor_nbytes(t->ggml_type, t->shape, t->n_dims);
         if (!bytes || t->offset > ctx->data_size || bytes > ctx->data_size - t->offset ||
@@ -288,7 +309,22 @@ int gguf_open(const char *path, gguf_ctx_t *ctx) {
     return 0;
 fail:
     printf("[GGUF] invalid or unsupported GGUF structure\n");
-    gguf_log_event("[GGUF] invalid or unsupported GGUF structure\n");
+    {
+        char message[96];
+        char digits[12];
+        uint32_t p = 0, n = 0;
+        const char *prefix = "[GGUF] parse failed at ";
+        while (*prefix) message[p++] = *prefix++;
+        while (*fail_stage) message[p++] = *fail_stage++;
+        if (fail_index) {
+            message[p++] = ' '; message[p++] = 'i'; message[p++] = '=';
+            do { digits[n++] = (char)('0' + fail_index % 10); fail_index /= 10; }
+            while (fail_index && n < sizeof(digits));
+            while (n) message[p++] = digits[--n];
+        }
+        message[p++] = '\n'; message[p] = 0;
+        gguf_log_event(message);
+    }
     close_failed(ctx);
     return -1;
 }

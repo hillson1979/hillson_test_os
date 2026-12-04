@@ -4,11 +4,23 @@
 #include "qpainter.h"
 #include "../ai/agent/include/agent.h"
 #include "../ai/agent/include/orchestrator.h"
+#include "../ai/inference/include/transformer.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
 #include "libuser_minimal.h"
 unsigned int time_seconds(void);
+}
+extern "C" void desktop_ai_load_pump(uint32_t percent);
+
+static int read_ai_log(char *buffer, uint32_t capacity)
+{
+    int result;
+    __asm__ volatile("int $0x80"
+        : "=a"(result)
+        : "a"(94), "b"(buffer), "c"(capacity)
+        : "memory", "cc");
+    return result;
 }
 
 static int orch_status_agent(const char *, char *out, uint32_t cap)
@@ -43,6 +55,13 @@ static int orch_diagnostic_agent(const char *, char *out, uint32_t cap)
 
 static int g_orchestratorReady = 0;
 static uint32_t g_lastOrchTask = 0;
+static QIAssistant *g_aiAssistant = 0;
+
+static void ai_load_progress(uint32_t percent)
+{
+    if (g_aiAssistant) g_aiAssistant->reportLoadProgress(percent);
+    desktop_ai_load_pump(percent);
+}
 
 static int text_equal(const char *a, const char *b)
 {
@@ -59,11 +78,13 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_outputLen = 0;
     m_commandLen = 0;
     m_scrollOffset = 0;
+    m_loadPercent = 0;
+    m_loadActive = false;
     m_output[0] = 0;
     m_command[0] = 0;
     appendLine("HILLSON OS AI ASSISTANT 0.1");
     appendLine("Native desktop panel | i386 user space");
-    appendLine("Model file: load through the AI Agent command line (ai file load)");
+    appendLine("Model file: `ai file load --test 100M` tests USB reads; `--all` loads it");
     appendLine("Type help for available commands.");
     if (!g_orchestratorReady) {
         ai_orch_init();
@@ -128,7 +149,10 @@ void QIAssistant::showHelp()
     appendLine("  note TEXT  - save a note in /ai_memory.log");
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
-    appendLine("  ask TEXT   - model chat (inference backend pending)");
+    appendLine("  ask TEXT   - model chat (not yet connected)");
+    appendLine("  ai file load --test 100M - stream-test first 100 MiB, then return");
+    appendLine("  ai file load --all - load and retain the complete GGUF model");
+    appendLine("  ai log       - show the newest AI runtime log in this window");
     appendLine("  agents     - list registered agents");
     appendLine("  plan check - submit a two-step diagnostic workflow");
     appendLine("  tick       - execute one workflow step");
@@ -207,6 +231,38 @@ void QIAssistant::executeCommand()
         m_outputLen = 0;
         m_output[0] = 0;
         m_scrollOffset = 0;
+    } else if (text_equal(cmd, "ai file load --test 100M")) {
+        appendLine("[Model test] Reading up to 100 MiB from /usb (no weight allocation)...");
+        beginLoadProgress();
+        g_aiAssistant = this;
+        int rc = ai_inference_test_load_model(100u * 1024u * 1024u, ai_load_progress);
+        g_aiAssistant = 0;
+        endLoadProgress(rc == 0);
+        appendLine(rc == 0 ? "[Model test] Passed; no model remains loaded." :
+                             "[Model test] Failed; inspect `ai log`.");
+    } else if (text_equal(cmd, "ai file load --all") || text_equal(cmd, "ai file load")) {
+        if (ai_inference_model_is_loaded()) {
+            appendLine("[Model] Local GGUF is already loaded.");
+        } else {
+            appendLine("[Model] Starting local GGUF load from /usb...");
+            beginLoadProgress();
+            g_aiAssistant = this;
+            int rc = ai_inference_load_model(ai_load_progress);
+            g_aiAssistant = 0;
+            endLoadProgress(rc == 0);
+            appendLine(rc == 0 ? "[Model] Load complete; model is resident." :
+                                 "[Model] Load failed; check /usb model and system log.");
+        }
+    } else if (text_equal(cmd, "ai log")) {
+        char log[6000];
+        int n = read_ai_log(log, sizeof(log));
+        if (n < 0) appendLine("[AI log] Could not read AI runtime log.");
+        else if (n == 0) appendLine("[AI log] No entries yet.");
+        else {
+            appendLine("[AI log] Newest entries (tail):");
+            append(log);
+            if (log[n - 1] != '\n') appendLine("");
+        }
     } else if (ai_starts_with(cmd, "note ")) {
         int n = ai_memory_append(cmd + 5);
         appendLine(n >= 0 ? "[OK] Note saved to /ai_memory.log" :
@@ -247,7 +303,7 @@ void QIAssistant::executeCommand()
             if (info.result[0]) appendLine(info.result);
         }
     } else if (ai_starts_with(cmd, "ask ")) {
-        appendLine("[Model] Load the local model in the AI Agent with `ai file load`.");
+        appendLine("[Model] Use `ai file load --all` to load the local model first.");
     } else if (*cmd) appendLine("Unknown command. Type help.");
 
     m_commandLen = 0;
@@ -290,18 +346,53 @@ bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)
     return false;
 }
 
+void QIAssistant::reportLoadProgress(uint32_t percent)
+{
+    if (percent > 100) percent = 100;
+    m_loadPercent = percent;
+}
+
+void QIAssistant::beginLoadProgress()
+{
+    m_loadPercent = 0;
+    m_loadActive = true;
+}
+
+void QIAssistant::endLoadProgress(bool success)
+{
+    m_loadPercent = success ? 100 : m_loadPercent;
+    m_loadActive = false;
+}
+
 void QIAssistant::paintEvent(QPainter *painter)
 {
     int x = m_x, y = m_y;
     painter->setColor(m_bgColor);
     painter->fillRect(x, y, m_w, m_h);
     painter->setColor(0x0000D8FF);
-    painter->drawText(x + 8, y + 6, "Hillson AI | help status diagnose note memory ask");
+    painter->drawText(x + 8, y + 6, "Hillson AI | help status diagnose note memory ask ai file load ai log");
     painter->setColor(0x00A0A0A0);
     painter->drawLine(x + 4, y + 20, x + m_w - 8, y + 20);
 
-    painter->setClipRect(x + 4, y + 24, m_w - 8, m_h - 48);
-    int visible = (m_h - 48) / 10;
+    if (m_loadActive) {
+        int barX = x + 8, barY = y + 25, barW = m_w - 16;
+        painter->setColor(0x00304050);
+        painter->fillRect(barX, barY, barW, 10);
+        painter->setColor(0x0000D8FF);
+        painter->fillRect(barX, barY, (barW * (int)m_loadPercent) / 100, 10);
+        char progress[32] = "Loading model: ";
+        int n = 15;
+        if (m_loadPercent >= 100) progress[n++] = '1', progress[n++] = '0', progress[n++] = '0';
+        else if (m_loadPercent >= 10) progress[n++] = '0' + (m_loadPercent / 10), progress[n++] = '0' + (m_loadPercent % 10);
+        else progress[n++] = '0' + m_loadPercent;
+        progress[n++] = '%'; progress[n] = 0;
+        painter->setColor(0x00FFFFFF);
+        painter->drawText(barX + 4, barY + 1, progress);
+    }
+
+    int bodyY = m_loadActive ? 38 : 24;
+    painter->setClipRect(x + 4, y + bodyY, m_w - 8, m_h - bodyY - 24);
+    int visible = (m_h - bodyY - 24) / 10;
     int line = 0, skip = m_scrollOffset;
     const char *p = m_output;
     while (skip > 0 && *p) {
@@ -309,7 +400,7 @@ void QIAssistant::paintEvent(QPainter *painter)
         if (*p == '\n') ++p;
         --skip;
     }
-    int py = y + 26;
+    int py = y + bodyY + 2;
     while (*p && line < visible) {
         const char *start = p;
         while (*p && *p != '\n') ++p;

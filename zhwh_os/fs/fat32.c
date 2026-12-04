@@ -17,6 +17,7 @@
 #include "kmalloc.h"
 #include "printf.h"
 #include "string.h"
+#include "usb_log.h"
 #include <kernel/ata.h>    /* struct ata_dev_s */
 
 /* Block-read callback: implemented in driver/usb/usb_msd.c */
@@ -681,8 +682,20 @@ int fat32_lookup(inode_t *dir, const char *name, struct dentry **result)
 
     int ret = fat32_find_entry(fi->fs, fi->first_cluster, name,
                                &first_cluster, &file_size, &is_dir);
-    if (ret < 0)
+    if (ret < 0) {
+        char message[160];
+        const char *prefix = ret == -2
+            ? "[AI-FAT32] directory read failed looking for: "
+            : "[AI-FAT32] entry not found: ";
+        int p = 0;
+        while (*prefix && p < (int)sizeof(message) - 2)
+            message[p++] = *prefix++;
+        while (*name && p < (int)sizeof(message) - 2)
+            message[p++] = *name++;
+        message[p++] = '\n';
+        ai_log_write(message, p);
         return -1;
+    }
 
     /* Allocate a new VFS inode for this entry */
     inode_t *inode = (inode_t *)kmalloc(sizeof(inode_t));

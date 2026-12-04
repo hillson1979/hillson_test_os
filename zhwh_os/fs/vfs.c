@@ -11,6 +11,7 @@
 #include "printf.h"
 #include "string.h"
 #include "syscall.h"  // for copy_from_user
+#include "usb_log.h"
 
 // 外部声明
 extern int copy_from_user(char *dst, const char *src, uint32_t n);
@@ -19,6 +20,22 @@ extern int copy_from_user(char *dst, const char *src, uint32_t n);
 // 全局变量
 // ================================
 static super_block_t *root_sb = NULL;  // 根文件系统超级块
+
+static int vfs_is_usb_path(const char *path)
+{
+    return path && path[0] == '/' && path[1] == 'u' && path[2] == 's' &&
+           path[3] == 'b' && (path[4] == '/' || path[4] == '\0');
+}
+
+static void vfs_ai_log_path(const char *prefix, const char *path)
+{
+    char message[256];
+    uint32_t p = 0;
+    while (*prefix && p + 2 < sizeof(message)) message[p++] = *prefix++;
+    while (*path && p + 2 < sizeof(message)) message[p++] = *path++;
+    message[p++] = '\n';
+    ai_log_write(message, (int)p);
+}
 
 /**
  * @brief 设置根文件系统超级块
@@ -242,6 +259,8 @@ int vfs_mount_active(const char *mount_path)
  */
 inode_t *path_lookup(const char *path) {
     if (!path || !root_sb) {
+        if (vfs_is_usb_path(path))
+            vfs_ai_log_path("[AI-VFS] path lookup unavailable: ", path);
         return NULL;
     }
 
@@ -250,6 +269,9 @@ inode_t *path_lookup(const char *path) {
     /* — Check mount table — */
     const char *remainder;
     inode_t *mounted_root = vfs_get_mount_root(path, &remainder);
+    if (vfs_is_usb_path(path))
+        vfs_ai_log_path(mounted_root ? "[AI-VFS] mount root found for: " :
+                                        "[AI-VFS] no mount root for: ", path);
     if (mounted_root) {
         printf("[vfs] path_lookup: mount redirect -> '%s'\n",
                remainder ? remainder : "(root)");
@@ -281,6 +303,8 @@ inode_t *path_lookup(const char *path) {
             dentry_t *dentry;
             if (current->i_op->lookup(current, token, &dentry) != 0) {
                 printf("[vfs] Component not found (mounted): %s\n", token);
+                if (vfs_is_usb_path(path))
+                    vfs_ai_log_path("[AI-VFS] mounted component lookup failed: ", token);
                 return NULL;
             }
             current = dentry->d_inode;
@@ -288,6 +312,8 @@ inode_t *path_lookup(const char *path) {
         }
         printf("[vfs] path_lookup: found (mounted) size=%u\n",
                current ? current->i_size : 0);
+        if (vfs_is_usb_path(path))
+            vfs_ai_log_path("[AI-VFS] mounted path resolved: ", path);
         return current;
     }
 
@@ -401,12 +427,16 @@ file_t *filp_open(const char *filename, int flags) {
         inode = vfs_create_regular_file(filename);
     if (!inode) {
         printf("[vfs] filp_open: file not found or create failed\n");
+        if (vfs_is_usb_path(filename))
+            vfs_ai_log_path("[AI-VFS] filp_open path lookup failed: ", filename);
         return NULL;
     }
 
     file_t *file = (file_t *)kmalloc(sizeof(file_t));
     if (!file) {
         printf("[vfs] filp_open: failed to allocate file\n");
+        if (vfs_is_usb_path(filename))
+            vfs_ai_log_path("[AI-VFS] file structure allocation failed for: ", filename);
         return NULL;
     }
 
@@ -422,6 +452,8 @@ file_t *filp_open(const char *filename, int flags) {
     if (file->f_op && file->f_op->open) {
         if (file->f_op->open(inode, file) != 0) {
             printf("[vfs] filp_open: open failed\n");
+            if (vfs_is_usb_path(filename))
+                vfs_ai_log_path("[AI-VFS] filesystem open callback failed for: ", filename);
             kfree(file);
             return NULL;
         }

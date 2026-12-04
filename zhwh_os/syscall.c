@@ -35,6 +35,7 @@ static uint32_t graph_trace_clock(void)
 #define SYS_USB_LOG_DISPLAY 86
 #define SYS_AI_LOG_APPEND 91
 #define SYS_AI_LOG_SAVE 92
+#define SYS_AI_LOG_READ 94
 #define SYS_REBOOT 93
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
 #define SYS_GRAPH_PRESENT 88
@@ -164,6 +165,53 @@ int copy_from_user(void *dst_ptr, const void *src_ptr, uint32_t n) {
     n &= 3u;
     for (uint32_t i = 0; i < n; ++i) dst[i] = src[i];
     return 0;
+}
+
+/* Copy a bounded NUL-terminated user string using the active address space.
+ * Unlike copy_from_user(), this validates each page and never reads beyond
+ * the first NUL byte. */
+static int copy_user_string(char *dst, uint32_t dst_size, const char *src) {
+    if (!dst || dst_size == 0 || !src) return -1;
+
+    uint32_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    uint32_t *pd = (uint32_t *)phys_to_virt(cr3 & ~0xFFFu);
+    uint32_t src_addr = (uint32_t)src;
+
+    if (src_addr >= 0xC0000000u) {
+        for (uint32_t i = 0; i < dst_size; ++i) {
+            dst[i] = ((const char *)src_addr)[i];
+            if (dst[i] == '\0') return 0;
+        }
+        dst[dst_size - 1] = '\0';
+        return -1;
+    }
+
+    uint32_t i = 0;
+    while (i < dst_size) {
+        uint32_t addr = src_addr + i;
+        if (addr < src_addr || addr >= 0xC0000000u) break;
+
+        uint32_t page_off = addr & 0xFFFu;
+        uint32_t pde = pd[(addr >> 22) & 0x3FFu];
+        if (!(pde & 1u)) break;
+        uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        uint32_t pte = pt[(addr >> 12) & 0x3FFu];
+        if (!(pte & 1u)) break;
+
+        uint32_t phys_page = pte & ~0xFFFu;
+        const char *mapped = (const char *)map_highmem_physical(phys_page, PAGE_SIZE, 0);
+        if (!mapped) break;
+        uint32_t chunk = PAGE_SIZE - page_off;
+        if (chunk > dst_size - i) chunk = dst_size - i;
+        for (uint32_t j = 0; j < chunk; ++j, ++i) {
+            dst[i] = mapped[page_off + j];
+            if (dst[i] == '\0') return 0;
+        }
+    }
+
+    dst[0] = '\0';
+    return -1;
 }
 
 /*  copy_to_user */
@@ -571,112 +619,18 @@ void syscall_dispatch(struct trapframe *tf) {
             // open(pathname, flags)
             const char *pathname = (const char*)arg1;
             int flags = (int)arg2;
-
-            printf("[syscall] SYS_OPEN: pathname=0x%x, flags=%d\n", (uint32_t)pathname, flags);
-
-            // 
-            // 
             char kpath[256];
-            int i = 0;
-
-            printf("[syscall] Reading from user address 0x%x\n", (uint32_t)pathname);
-
-            //  get_physical_address 
-            extern uint32_t kernel_page_directory_phys;
-            uint32_t *pd_virt = (uint32_t*)phys_to_virt(kernel_page_directory_phys);
-
-            // 
-            printf("[syscall] DEBUG: pathname=0x%x, 0xC0000000=%d\n",
-                   (uint32_t)pathname, ((uint32_t)pathname < 0xC0000000));
-            if ((uint32_t)pathname < 0xC0000000) {
-                printf("[syscall] User space address, attempting page table walk...\n");
-
-                // 
-                uint32_t str_virt = (uint32_t)pathname;
-                uint32_t pd_idx = (str_virt >> 22) & 0x3FF;
-                uint32_t pt_idx = (str_virt >> 12) & 0x3FF;
-                uint32_t page_offset = str_virt & 0xFFF;
-
-                printf("[syscall] pd_idx=%d, pt_idx=%d, offset=0x%x\n", pd_idx, pt_idx, page_offset);
-
-                //  PDE
-                uint32_t pde_entry = pd_virt[pd_idx];
-                printf("[syscall] pde_entry=0x%x\n", pde_entry);
-
-                if (!(pde_entry & 0x1)) {
-                    printf("[syscall] ERROR: PDE not present!\n");
-                    kpath[0] = '\0';
-                } else {
-                    // 
-                    uint32_t pt_phys = pde_entry & ~0xFFF;
-
-                    printf("[syscall] Page table at phys=0x%x\n", pt_phys);
-
-                    //  map_highmem_physical 
-                    extern void* map_highmem_physical(uint32_t phys_addr, uint32_t size, uint32_t flags);
-                    uint32_t *pt_virt = (uint32_t*)map_highmem_physical(pt_phys, 4096, 0);
-
-                    if (pt_virt != NULL) {
-                        uint32_t pte = pt_virt[pt_idx];
-                        printf("[syscall] pte=0x%x\n", pte);
-
-                        if (pte & 0x1) {
-                            uint32_t phys_page = pte & ~0xFFF;
-                            printf("[syscall] phys_page=0x%x\n", phys_page);
-
-                            //  map_highmem_physical 
-                            uint8_t *user_page_virt = (uint8_t*)map_highmem_physical(phys_page, 4096, 0);
-
-                            printf("[syscall] user_page_virt=0x%x\n", (uint32_t)user_page_virt);
-
-                            if (user_page_virt != NULL) {
-                                // page_offset
-                                printf("[syscall] Test read: user_page_virt[%d]=0x%x\n", page_offset, user_page_virt[page_offset]);
-                                printf("[syscall] Test read: user_page_virt[%d]=0x%x\n", page_offset+1, user_page_virt[page_offset+1]);
-                                printf("[syscall] Test read: user_page_virt[%d]=0x%x\n", page_offset+2, user_page_virt[page_offset+2]);
-
-                                // 16
-                                printf("[syscall] Raw data: ");
-                                for (int j = 0; j < 16; j++) {
-                                    printf("%02x ", user_page_virt[page_offset + j]);
-                                }
-                                printf("\n");
-
-                                // 
-                                int i;
-                                for (i = 0; i < 255; i++) {
-                                    kpath[i] = user_page_virt[page_offset + i];
-                                    if (kpath[i] == '\0') break;
-                                }
-                                kpath[i] = '\0';
-
-                                printf("[syscall] Copied path: '%s' (len=%d)\n", kpath, i);
-                                printf("[syscall] kpath[0]=0x%x ('%c'), kpath[1]=0x%x\n",
-                                       (unsigned char)kpath[0], kpath[0] ? kpath[0] : '?',
-                                       (unsigned char)kpath[1]);
-                            } else {
-                                printf("[syscall] ERROR: Failed to map user page!\n");
-                                kpath[0] = '\0';
-                            }
-                        } else {
-                            printf("[syscall] ERROR: PTE not present!\n");
-                            kpath[0] = '\0';
-                        }
-                    } else {
-                        printf("[syscall] ERROR: Failed to map page table!\n");
-                        kpath[0] = '\0';
-                    }
-                }
-            } else {
-                printf("[syscall] Kernel space address, copying directly\n");
-                // 
-                for (i = 0; i < 255; i++) {
-                    kpath[i] = pathname[i];
-                    if (kpath[i] == '\0') break;
-                }
-                kpath[i] = '\0';
-                printf("[syscall] Copied path: '%s' (len=%d)\n", kpath, i);
+            if (copy_user_string(kpath, sizeof(kpath), pathname) != 0) {
+                printf("[syscall] SYS_OPEN: invalid or unterminated pathname at 0x%x\n",
+                       (uint32_t)pathname);
+                tf->eax = -1;
+                break;
             }
+            if (kpath[0] == '\0') {
+                tf->eax = -1;
+                break;
+            }
+            printf("[syscall] SYS_OPEN: path='%s', flags=%d\n", kpath, flags);
 
             //  VFS 
             extern struct file *filp_open(const char *, int);
@@ -2972,6 +2926,33 @@ void syscall_dispatch(struct trapframe *tf) {
             tf->eax = fat32_save_ai_log();
             printf("[syscall] AI log save %s to /usb/AI.log\n",
                    tf->eax == 0 ? "OK" : "failed");
+            break;
+        }
+        case SYS_AI_LOG_READ: {
+            char *user_buf = (char *)arg1;
+            uint32_t capacity = arg2;
+            if (!user_buf || capacity < 2 || capacity > 8192) {
+                tf->eax = -1;
+                break;
+            }
+            extern void ai_log_snapshot(void);
+            extern void *ai_log_get_buf(void);
+            extern int ai_log_get_size(void);
+            ai_log_snapshot();
+            char *snapshot = (char *)ai_log_get_buf();
+            int size = ai_log_get_size();
+            if (!snapshot || size < 0) {
+                tf->eax = -1;
+                break;
+            }
+            uint32_t count = (uint32_t)size;
+            if (count > capacity - 1) count = capacity - 1;
+            if (copy_to_user(user_buf, snapshot + (size - (int)count), count) != 0 ||
+                copy_to_user(user_buf + count, "\0", 1) != 0) {
+                tf->eax = -1;
+                break;
+            }
+            tf->eax = (int)count;
             break;
         }
         case SYS_REBOOT: {

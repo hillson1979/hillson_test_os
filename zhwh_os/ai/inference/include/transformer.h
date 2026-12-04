@@ -3,6 +3,9 @@
 #define TRANSFORMER_H
 #include <stdint.h>
 #include "gguf.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef struct {
     int n_vocab, n_embd, n_head, n_head_kv, n_layer, n_ff, n_ctx;
@@ -46,4 +49,13 @@ int  model_generate_stream(model_t *m, const int *prompt_tokens, int n_prompt,
                            void *context);
 int  model_load_gguf(const char *path, model_t *model, gguf_ctx_t *ctx);
 
+/* Load and retain the local model without entering the stdin chat loop. */
+int  ai_inference_load_model(void (*progress)(uint32_t percent));
+int  ai_inference_test_load_model(uint32_t max_bytes,
+                                  void (*progress)(uint32_t percent));
+int  ai_inference_model_is_loaded(void);
+
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -8,6 +8,9 @@
 #include <stdint.h>
 #ifdef AI_INFERENCE_AGENT
 #include "../../ai/agent/include/agent.h"
+#elif defined(AI_INFERENCE_DESKTOP)
+struct ai_mem_stats { uint32_t total_pages, free_pages, used_pages; };
+extern int ai_get_mem_stats(struct ai_mem_stats *stats);
 #else
 struct ai_mem_stats { uint32_t total_pages, free_pages, used_pages; };
 static int ai_get_mem_stats(struct ai_mem_stats *stats) { (void)stats; return -1; }
@@ -39,6 +42,10 @@ void free(void *ptr);
 static uint64_t load_total_bytes;
 static uint64_t loaded_bytes;
 static uint32_t next_progress_percent = 5;
+static void (*load_progress_callback)(uint32_t percent);
+static model_t desktop_model;
+static gguf_ctx_t desktop_gguf;
+static int desktop_model_loaded;
 
 static int text_equal(const char *a, const char *b) {
     while (*a && *b && *a == *b) { ++a; ++b; }
@@ -58,6 +65,16 @@ static void ai_emit_token(int token_id, void *opaque);
 static int append_text(char *dst, int capacity, int *used, const char *src);
 static int run_chat(model_t *m, gguf_ctx_t *ctx);
 
+static void ai_log_text(const char *prefix, const char *value) {
+    char message[256];
+    int p = 0;
+    while (*prefix && p < (int)sizeof(message) - 2) message[p++] = *prefix++;
+    if (value)
+        while (*value && p < (int)sizeof(message) - 2) message[p++] = *value++;
+    message[p++] = '\n'; message[p] = 0;
+    gguf_log_event(message);
+}
+
 int model_load_gguf(const char *path, model_t *model, gguf_ctx_t *ctx) {
     if (!path || !model || !ctx) return -1;
     memset(model, 0, sizeof(*model));
@@ -66,6 +83,7 @@ int model_load_gguf(const char *path, model_t *model, gguf_ctx_t *ctx) {
         ctx->n_head_kv != 8 || ctx->n_layer != 40 || ctx->n_ff != 8192 ||
         ctx->n_ctx != 4096 || !text_equal(ctx->arch, "granite")) {
         printf("[AI] unsupported model metadata/configuration\n");
+        gguf_log_event("[AI] rejected: unsupported Granite metadata/configuration\n");
         gguf_close(ctx);
         return -1;
     }
@@ -82,16 +100,26 @@ int model_load_gguf(const char *path, model_t *model, gguf_ctx_t *ctx) {
         if (available < load_total_bytes + (uint64_t)128 * 1024 * 1024) {
             printf("[AI] insufficient RAM: need %u MiB weights plus runtime\n",
                    (uint32_t)(load_total_bytes >> 20));
+            gguf_log_event("[AI] rejected: insufficient free RAM for weights plus runtime\n");
             gguf_close(ctx);
             return -1;
         }
     }
     printf("[AI] loading Granite weights (%u MiB)...\n",
            (uint32_t)(load_total_bytes >> 20));
-    if (model_load_weights(ctx, model) < 0 || model_init(model) < 0) {
+    gguf_log_event("[AI] metadata accepted; loading tensors\n");
+    if (model_load_weights(ctx, model) < 0) {
+        gguf_log_event("[AI] failed while loading model tensors\n");
         gguf_close(ctx);
         return -1;
     }
+    gguf_log_event("[AI] tensors loaded; initializing inference cache\n");
+    if (model_init(model) < 0) {
+        gguf_log_event("[AI] inference cache initialization failed\n");
+        gguf_close(ctx);
+        return -1;
+    }
+    gguf_log_event("[AI] model load and initialization complete\n");
     return 0;
 }
 
@@ -109,8 +137,12 @@ static void log_load_progress(uint32_t percent) {
 static int find_model_path(char *out, int out_sz) {
     char listing[2048];
     int n = lsdisk("/usb", listing, sizeof(listing));
-    if (n <= 0) return -1;
+    if (n <= 0) {
+        ai_log_text("[AI] /usb listing failed, result=", n < 0 ? "error" : "empty");
+        return -1;
+    }
     printf("[AI] /usb:\n%s", listing);
+    gguf_log_event("[AI] /usb directory entries:\n");
     for (int i = 0; i < n;) {
         char name[128];
         int p = 0;
@@ -119,6 +151,7 @@ static int find_model_path(char *out, int out_sz) {
             name[p++] = listing[i++];
         name[p] = 0;
         while (i < n && listing[i] != '\n' && listing[i] != '\r') i++;
+        if (p) ai_log_text("[AI] /usb entry: ", name);
         if (p >= 4) {
             int a = p - 4;
             int short_ggu = name[a] == '.' &&
@@ -136,11 +169,13 @@ static int find_model_path(char *out, int out_sz) {
                 while (prefix[q] && q < out_sz-1) { out[q] = prefix[q]; q++; }
                 for (int j = 0; j < p && q < out_sz-1; j++) out[q++] = name[j];
                 out[q] = 0;
+                ai_log_text("[AI] selected model path: ", out);
                 return 0;
             }
         }
         if (i < n) i++;
     }
+    gguf_log_event("[AI] no .gguf/.ggu file found in /usb listing\n");
     return -1;
 }
 
@@ -167,17 +202,22 @@ static int load_tensor(gguf_ctx_t *ctx, const char *name, void **ptr,
         uint64_t bytes = gguf_tensor_nbytes(t->ggml_type, t->shape, t->n_dims);
         if (!bytes || bytes > 0x7fffffffULL) {
             printf("[AI] unsupported tensor type/size: %s type=%d\n", name, t->ggml_type);
+            ai_log_text("[AI] unsupported tensor size/type: ", name);
             return -1;
         }
         if (t->ggml_type != 12 && t->ggml_type != 14 &&
             t->ggml_type != 0 && t->ggml_type != 1) {
             printf("[AI] unsupported tensor type: %s type=%d\n", name, t->ggml_type);
+            ai_log_text("[AI] unsupported tensor encoding: ", name);
             return -1;
         }
         int sz = (int)bytes;
 
         *ptr = malloc(sz);
-        if (!*ptr) return -1;
+        if (!*ptr) {
+            ai_log_text("[AI] allocation failed for tensor: ", name);
+            return -1;
+        }
         if (loaded_type) *loaded_type = t->ggml_type;
         if (ctx->fd != -1) {
             int fd = ctx->fd;
@@ -186,21 +226,43 @@ static int load_tensor(gguf_ctx_t *ctx, const char *name, void **ptr,
             /* SYS_LSEEK takes a signed 32-bit offset, while GGUF v3 files can
              * exceed 2 GiB. Read forward from the beginning to reach tensors. */
             char discard[4096];
-            if (lseek(fd, 0, 0) < 0) return -1;
+            if (lseek(fd, 0, 0) < 0) {
+                ai_log_text("[AI] seek-to-start failed for tensor: ", name);
+                return -1;
+            }
             uint64_t skipped = 0;
             while (skipped < absolute_offset) {
                 int chunk = absolute_offset - skipped > sizeof(discard)
                           ? (int)sizeof(discard) : (int)(absolute_offset - skipped);
                 int got = read(fd, discard, chunk);
-                if (got <= 0) return -1;
+                if (got <= 0) {
+                    ai_log_text("[AI] seek/read failed before tensor payload: ", name);
+                    return -1;
+                }
                 skipped += (uint32_t)got;
+                if (load_progress_callback) {
+                    uint32_t percent = load_total_bytes
+                        ? (uint32_t)((loaded_bytes * 100u) / load_total_bytes) : 0;
+                    percent = (percent / 5u) * 5u;
+                    load_progress_callback(percent);
+                }
             }
             int done = 0;
             while (done < sz) {
                 int got = read(fd, (char *)*ptr + done, sz - done);
-                if (got <= 0) return -1;
+                if (got <= 0) {
+                    ai_log_text("[AI] payload read failed for tensor: ", name);
+                    return -1;
+                }
                 done += got;
                 loaded_bytes += (uint32_t)got;
+                if (load_progress_callback) {
+                    uint32_t percent = load_total_bytes
+                        ? (uint32_t)((loaded_bytes * 100u) / load_total_bytes) : 0;
+                    percent = (percent / 5u) * 5u;
+                    if (percent > 95) percent = 95;
+                    load_progress_callback(percent);
+                }
                 if (load_total_bytes && loaded_bytes * 100u >=
                     load_total_bytes * next_progress_percent) {
                     printf("[AI] model loading: %u%% (%u/%u MiB)\n",
@@ -214,6 +276,7 @@ static int load_tensor(gguf_ctx_t *ctx, const char *name, void **ptr,
         }
         return 0;
     }
+    ai_log_text("[AI] required tensor missing from GGUF: ", name);
     return -1;
 }
 
@@ -338,6 +401,87 @@ int ai_inference_main(int argc, char **argv) {
     (void)argc;
     (void)argv;
     return 0;
+}
+
+int ai_inference_model_is_loaded(void) {
+    return desktop_model_loaded;
+}
+
+int ai_inference_load_model(void (*progress)(uint32_t percent)) {
+    if (desktop_model_loaded) return 0;
+    char model_path[160];
+    load_progress_callback = progress;
+    gguf_log_event("[AI] desktop load request started\n");
+    if (find_model_path(model_path, sizeof(model_path)) < 0) {
+        printf("[AI] no GGUF model found under /usb\n");
+        gguf_log_event("[AI] model discovery failed\n");
+        load_progress_callback = 0;
+        return -1;
+    }
+    printf("[AI] model: %s\n", model_path);
+    if (model_load_gguf(model_path, &desktop_model, &desktop_gguf) < 0) {
+        gguf_log_event("[AI] model load request failed\n");
+        load_progress_callback = 0;
+        return -1;
+    }
+    desktop_model_loaded = 1;
+    gguf_log_event("[AI] desktop model is resident\n");
+    load_progress_callback = 0;
+    return 0;
+}
+
+/* Stream a bounded prefix from the selected model without retaining weights.
+ * Intended for repeated USB/FAT32 stability checks from the desktop. */
+int ai_inference_test_load_model(uint32_t max_bytes,
+                                 void (*progress)(uint32_t percent)) {
+    if (max_bytes == 0) return -1;
+    char model_path[160];
+    gguf_log_event("[AI-TEST] bounded model read test started\n");
+    if (find_model_path(model_path, sizeof(model_path)) < 0) {
+        gguf_log_event("[AI-TEST] model discovery failed\n");
+        return -1;
+    }
+
+    int fd = open(model_path, O_RDONLY);
+    if (fd < 0) {
+        gguf_log_event("[AI-TEST] model open failed\n");
+        return -1;
+    }
+    char chunk[4096];
+    uint32_t total = 0, next_report = 64u * 1024u;
+    uint32_t magic = 0;
+    int status = 0;
+    if (progress) progress(0);
+    while (total < max_bytes) {
+        uint32_t want = max_bytes - total;
+        if (want > sizeof(chunk)) want = sizeof(chunk);
+        int got = read(fd, chunk, (int)want);
+        if (got < 0) { status = -1; break; }
+        if (got == 0) break;
+        if (total == 0) {
+            if (got < 4) { status = -1; break; }
+            memcpy(&magic, chunk, sizeof(magic));
+            if (magic != GGUF_MAGIC) { status = -1; break; }
+        }
+        total += (uint32_t)got;
+        if (progress && (total >= next_report || total == max_bytes)) {
+            uint32_t percent = (uint32_t)(((uint64_t)total * 100u) / max_bytes);
+            percent = (percent / 5u) * 5u;
+            if (percent > 100) percent = 100;
+            progress(percent);
+            next_report = total + 64u * 1024u;
+        }
+    }
+    close(fd);
+    if (status == 0 && total >= 4) {
+        if (progress) progress(100);
+        printf("[AI-TEST] read %u bytes from %s; GGUF magic OK\n", total, model_path);
+        gguf_log_event("[AI-TEST] bounded model read test passed\n");
+        return 0;
+    }
+    printf("[AI-TEST] read test failed after %u bytes\n", total);
+    gguf_log_event("[AI-TEST] bounded model read test failed\n");
+    return -1;
 }
 
 void *malloc(int sz) {
