@@ -2,6 +2,7 @@
 #ifndef TRANSFORMER_H
 #define TRANSFORMER_H
 #include <stdint.h>
+#include "gguf.h"
 
 typedef struct {
     int n_vocab, n_embd, n_head, n_head_kv, n_layer, n_ff, n_ctx;
@@ -39,5 +40,10 @@ int  model_init(model_t *m);
 void model_free(model_t *m);
 int  model_forward(model_t *m, int token, float *logits);
 int  model_generate(model_t *m, int *tokens, int n_prompt, int max_new, float temp);
+int  model_generate_stream(model_t *m, const int *prompt_tokens, int n_prompt,
+                           int max_new, int stop_token_id,
+                           void (*emit_token)(int token_id, void *context),
+                           void *context);
+int  model_load_gguf(const char *path, model_t *model, gguf_ctx_t *ctx);
 
 #endif

@@ -50,10 +50,16 @@ static void read_line(char *buffer, int capacity)
 static void show_model_status(void)
 {
     printf("\n[Model Adapter]\n");
-    printf("  Existing inference engine: ../inference/infer.c + transformer.c\n");
-    printf("  Agent-to-model bridge: not connected in v0.1\n");
-    printf("  Remote Ollama: requires a TCP/HTTP socket API; current user API\n");
-    printf("                 exposes UDP helpers only. No false success is reported.\n");
+    printf("  Local Granite GGUF is supported by: ai file load\n");
+    printf("  Model: /usb/granite.gguf (2B Q4_K_M, about 1.5 GiB)\n");
+    printf("  Chat session command: /exit returns to the Agent prompt\n");
+}
+
+static int command_is_ai_file_load(const char *line)
+{
+    const char *expected = "ai file load";
+    while (*expected && *line == *expected) { ++expected; ++line; }
+    return *expected == 0 && (*line == 0 || *line == ' ');
 }
 
 int main(int argc, char **argv)
@@ -87,6 +93,8 @@ int main(int argc, char **argv)
             ai_memory_show();
         } else if (ai_starts_with(line, "model")) {
             show_model_status();
+        } else if (command_is_ai_file_load(line)) {
+            (void)ai_model_start();
         } else if (ai_starts_with(line, "toolchain")) {
             (void)ai_toolchain_check();
         } else if (ai_starts_with(line, "build ")) {

@@ -232,3 +232,14 @@ int gguf_decode_tokens(const gguf_ctx_t *ctx, const int *ids, int count,
     output[used] = 0;
     return used;
 }
+
+int gguf_decode_token(const gguf_ctx_t *ctx, int id, char *output,
+                      int output_capacity) {
+    if (!ctx || !ctx->vocab || id < 0 || (uint32_t)id >= ctx->n_vocab ||
+        !output || output_capacity <= 0) return -1;
+    if (ctx->vocab[id][0] == '<' && ctx->vocab[id][1] == '|') {
+        output[0] = 0;
+        return 0;
+    }
+    return gguf_decode_tokens(ctx, &id, 1, output, output_capacity);
+}

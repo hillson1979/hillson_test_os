@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define AI_AGENT_VERSION "0.6.0"
+#define AI_AGENT_VERSION "0.7.0"
 #define AI_LINE_MAX 192
 #define AI_MEMORY_PATH "/ai_memory.log"
 
@@ -26,6 +26,7 @@ int ai_get_mem_stats(struct ai_mem_stats *stats);
 int ai_memory_append(const char *message);
 int ai_memory_read(char *buffer, int capacity);
 void ai_memory_show(void);
+int ai_model_start(void);
 
 #ifdef __cplusplus
 }

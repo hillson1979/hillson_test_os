@@ -36,7 +36,7 @@ $(TARGET): $(OBJ) $(OSLIB) ../../user/ts.ld
 	cp $@ ../../iso/boot/
 
 build/libuser_ai.o: ../../user/libuser.c ../../user/libuser.h | build
-	$(CC) $(CFLAGS) -I../../user -I../../include -c $< -o $@
+	$(CC) $(CFLAGS) -DLIBUSER_NO_START -I../../user -I../../include -c $< -o $@
 
 build/%.o: %.c
 	mkdir -p $(@D)

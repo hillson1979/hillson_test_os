@@ -63,7 +63,7 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_command[0] = 0;
     appendLine("HILLSON OS AI ASSISTANT 0.1");
     appendLine("Native desktop panel | i386 user space");
-    appendLine("Model file: not loaded (inference backend pending)");
+    appendLine("Model file: load through the AI Agent command line (ai file load)");
     appendLine("Type help for available commands.");
     if (!g_orchestratorReady) {
         ai_orch_init();
@@ -128,7 +128,7 @@ void QIAssistant::showHelp()
     appendLine("  note TEXT  - save a note in /ai_memory.log");
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
-    appendLine("  ask TEXT   - model conversation (backend pending)");
+    appendLine("  ask TEXT   - model chat (inference backend pending)");
     appendLine("  agents     - list registered agents");
     appendLine("  plan check - submit a two-step diagnostic workflow");
     appendLine("  tick       - execute one workflow step");
@@ -247,9 +247,7 @@ void QIAssistant::executeCommand()
             if (info.result[0]) appendLine(info.result);
         }
     } else if (ai_starts_with(cmd, "ask ")) {
-        appendLine("[Model] No inference session is connected to this desktop yet.");
-        appendLine("The existing GGUF/Transformer engine is separate from the Agent.");
-        appendLine("Next integration: tokenizer + generation API + output callback.");
+        appendLine("[Model] Load the local model in the AI Agent with `ai file load`.");
     } else if (*cmd) appendLine("Unknown command. Type help.");
 
     m_commandLen = 0;

@@ -57,6 +57,7 @@ DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysin
 	@mkdir -p ../ai/agent/build
 	@$(CC) $(CFLAGS) $(INCLUDES) -I../ai/agent/include -c $< -o $@
 
+
 # ============================================================
 #  Target
 # ============================================================

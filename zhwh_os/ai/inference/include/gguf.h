@@ -77,5 +77,7 @@ void gguf_log_event(const char *message);
 int gguf_tokenize(const gguf_ctx_t *ctx, const char *text, int *ids, int capacity);
 int gguf_decode_tokens(const gguf_ctx_t *ctx, const int *ids, int count,
                        char *output, int output_capacity);
+int gguf_decode_token(const gguf_ctx_t *ctx, int id, char *output,
+                      int output_capacity);
 
 #endif

@@ -229,7 +229,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  usb log       - show USB driver log\n");
         appendOutput("  usb log display on|off - control USB log desktop output\n");
         appendOutput("  usb log save  - save USB driver log to /usb/USB.log\n");
-        appendOutput("  ai file load  - open the AI terminal (GGUF loading pending)\n");
+        appendOutput("  ai start      - open the AI assistant window\n");
         appendOutput("  ai log save   - save AI runtime log to /usb/AI.log\n");
         appendOutput("  usb status    - show asynchronous USB state\n");
         appendOutput("  net.if  - ifconfig\n");
@@ -582,22 +582,21 @@ void QTerminal::runBuiltin(const char *cmd) {
         return;
     }
     if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' &&
-        cmd[3]=='f' && cmd[4]=='i' && cmd[5]=='l' && cmd[6]=='e' && cmd[7]==' ') {
-        const char *action = cmd + 8;
-        while (*action == ' ') action++;
-        if (action[0]=='l' && action[1]=='o' && action[2]=='a' &&
-            action[3]=='d' && action[4]==0) {
+        cmd[3]=='s' && cmd[4]=='t' && cmd[5]=='a' && cmd[6]=='r' && cmd[7]=='t') {
+        const char *tail = cmd + 8;
+        while (*tail == ' ') ++tail;
+        if (*tail == 0) {
             QDesktopWindow *win = g_terminalDesktop
                 ? g_terminalDesktop->findWindowByTitle("Hillson AI Terminal") : nullptr;
             if (!win && g_terminalDesktop) win = createAIAssistantApp(g_terminalDesktop);
             if (win) {
                 g_terminalDesktop->focusWindow(win);
-                appendOutput("AI terminal opened. GGUF loading is not connected yet; no load progress is available.\n");
+                appendOutput("AI assistant window opened (same action as clicking the desktop icon).\n");
             } else {
                 appendOutput("Could not open AI terminal.\n");
             }
         } else {
-            appendOutput("Usage: ai file load\n");
+            appendOutput("Usage: ai start\n");
         }
         return;
     }

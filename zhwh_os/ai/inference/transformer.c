@@ -4,7 +4,12 @@
 #include <stdint.h>
 
 extern void *malloc(int sz);
+#ifdef AI_INFERENCE_AGENT
 extern void free(void *p);
+#else
+extern void free(void *p);
+#endif
+#define MODEL_FREE(p) free(p)
 
 static uint16_t f32_to_f16(float value) {
     union { float f; uint32_t u; } v = { value };
@@ -53,8 +58,8 @@ int model_init(model_t *m) {
 }
 
 void model_free(model_t *m) {
-    for (int i = 0; i < m->n_layer; i++) { free(m->k_cache[i]); free(m->v_cache[i]); }
-    free(m->k_cache); free(m->v_cache);
+    for (int i = 0; i < m->n_layer; i++) { MODEL_FREE(m->k_cache[i]); MODEL_FREE(m->v_cache[i]); }
+    MODEL_FREE(m->k_cache); MODEL_FREE(m->v_cache);
 }
 
 /* ================================================================
@@ -269,4 +274,38 @@ int model_generate(model_t *m, int *tokens, int n_prompt, int max_new, float tem
 
     free(logits);
     return n_gen;
+}
+
+/* Interactive generation keeps the prompt untouched and emits each token so
+ * callers can stream decoded text without retaining a second token buffer. */
+int model_generate_stream(model_t *m, const int *prompt_tokens, int n_prompt,
+                          int max_new, int stop_token_id,
+                          void (*emit_token)(int token_id, void *context),
+                          void *context) {
+    if (!m || !prompt_tokens || n_prompt <= 0 || max_new <= 0 || !emit_token ||
+        n_prompt + max_new > m->n_ctx) return -1;
+
+    float *logits = malloc(m->n_vocab * sizeof(float));
+    if (!logits) return -1;
+
+    for (int i = 0; i < n_prompt; ++i) {
+        if (model_forward(m, prompt_tokens[i], logits) < 0) {
+            free(logits);
+            return -1;
+        }
+    }
+
+    int generated = 0;
+    for (; generated < max_new; ++generated) {
+        int token = sample_token(logits, m->n_vocab, 0.0f);
+        if (token == stop_token_id) break;
+        emit_token(token, context);
+        if (model_forward(m, token, logits) < 0) {
+            free(logits);
+            return -1;
+        }
+    }
+
+    free(logits);
+    return generated;
 }
