@@ -4730,20 +4730,12 @@ static void xhci_schedule_transfer(struct usb_transfer_t *transfer)
 
     xhci_mmio_barrier();
     if (transfer->type == USB_TRANSFER_BULK) {
-        uint32_t *out = (uint32_t *)xhci->slots[slot_id].dev_ctx;
-        uint32_t *epc = xhci_output_ep_ctx(xhci, out, ep_id);
-        struct xhci_ring_t *ring =
-            &xhci->slots[slot_id].ep_rings[ep_id];
-        uint32_t idx = ring->enqueue ? ring->enqueue - 1 : ring->size - 2;
-        usb_printk("xhci: bulk post-db slot=%d ep=%d db=%x "
-                   "epctx=%x,%x,%x,%x,%x ring=%x enq=%d ccs=%d "
-                   "trb=%x,%x,%x\n",
-                   slot_id, ep_id, db_val,
-                   epc[0], epc[1], epc[2], epc[3], epc[4],
-                   (uint32_t)ring->phys, ring->enqueue, ring->ccs,
-                   (uint32_t)ring->ring[idx].param,
-                   ring->ring[idx].status,
-                   ring->ring[idx].control);
+        /* Keep this per-transfer trace compact.  The former long variadic
+         * format was emitted for every MSC sector and made save operations
+         * extremely noisy; it also made corruption in this exact record
+         * difficult to distinguish from console/log-buffer pressure. */
+        usb_printk("xhci: bulk post-db slot=%d ep=%d db=%x\n",
+                   slot_id, ep_id, db_val);
     }
     if (transfer->type == USB_TRANSFER_INTERRUPT) {
         struct xhci_ring_t *ring =

@@ -190,6 +190,10 @@ int fat32_save_log(void)
     extern int usb_log_get_size(void);
     char *snapshot = NULL;
     fat32_clear_io_error();
+    /* This breadcrumb is deliberately written before snapshotting so it is
+     * present in the exported USB.LOG even if the following FAT32 operation
+     * stalls.  Later progress cannot be included in this same snapshot. */
+    usb_printk("fat32 save: entered; preparing log snapshot\n");
 
     /*
      * Freeze the current log first, then copy it to private storage.  The

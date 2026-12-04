@@ -2919,15 +2919,17 @@ void syscall_dispatch(struct trapframe *tf) {
             extern int fat32_save_log(void);
             extern int vfs_mount_active(const char *mount_path);
             extern int xhci_wait_for_msc_mount(unsigned int timeout_ms);
+            extern int usb_printk(const char *fmt, ...);
+            usb_printk("usb log save: request received\n");
             if (!vfs_mount_active("/usb"))
                 (void)xhci_wait_for_msc_mount(3000);
             if (!vfs_mount_active("/usb")) {
                 tf->eax = -1;
-                extern int usb_printk(const char *fmt, ...);
                 usb_printk("usb log save: /usb not mounted after wait\n");
                 printf("[syscall] USB log save failed: /usb not mounted\n");
                 break;
             }
+            usb_printk("usb log save: /usb mounted; entering FAT32 save\n");
             tf->eax = fat32_save_log();
             if (tf->eax == 0)
                 wifi_usb_log_export_pending = 0;

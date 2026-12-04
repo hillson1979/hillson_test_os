@@ -51,7 +51,15 @@ static int usb_log_contains(const char *text, int text_len,
 void usb_log_write(const char *s, int len) {
     if (len <= 0) return;
     for (int i = 0; i < len; i++) {
-        usb_buf[usb_w % USB_LOG_SZ] = s[i];
+        unsigned char c = (unsigned char)s[i];
+
+        /* This ring is exported as a plain-text diagnostic log.  Never let
+         * binary/invalid bytes (for example stale DMA contents) turn the
+         * remainder of USB.LOG into mojibake or terminal control sequences.
+         * Preserve the text line separators and tabs used by printk. */
+        if (c >= 0x80 || (c < 0x20 && c != '\n' && c != '\r' && c != '\t'))
+            c = '?';
+        usb_buf[usb_w % USB_LOG_SZ] = (char)c;
         usb_w++;
     }
 }
