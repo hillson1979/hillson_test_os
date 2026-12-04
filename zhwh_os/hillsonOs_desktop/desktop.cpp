@@ -49,7 +49,7 @@ struct ai_load_pump_state {
 };
 static ai_load_pump_state *g_ai_load_pump_state;
 
-extern "C" void desktop_ai_load_pump(uint32_t percent) {
+extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw) {
     ai_load_pump_state *s = g_ai_load_pump_state;
     if (!s || !s->desktop) return;
     yield_cpu();
@@ -80,7 +80,7 @@ extern "C" void desktop_ai_load_pump(uint32_t percent) {
 
     /* Repaint after mouse events or a changed progress value, but do not
      * repaint the entire desktop for every small USB read. */
-    if (!got_input && s->last_percent == percent) return;
+    if (!got_input && !force_redraw && s->last_percent == percent) return;
     s->last_percent = percent;
     int width = (int)s->fb->width, height = (int)s->fb->height;
     for (int top = 0; top < height; top += 16) {

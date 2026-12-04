@@ -11,7 +11,7 @@ extern "C" {
 #include "libuser_minimal.h"
 unsigned int time_seconds(void);
 }
-extern "C" void desktop_ai_load_pump(uint32_t percent);
+extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
 static int read_ai_log(char *buffer, uint32_t capacity)
 {
@@ -59,8 +59,12 @@ static QIAssistant *g_aiAssistant = 0;
 
 static void ai_load_progress(uint32_t percent)
 {
-    if (g_aiAssistant) g_aiAssistant->reportLoadProgress(percent);
-    desktop_ai_load_pump(percent);
+    int log_changed = 0;
+    if (g_aiAssistant) {
+        g_aiAssistant->reportLoadProgress(percent);
+        log_changed = g_aiAssistant->refreshLiveLog() ? 1 : 0;
+    }
+    desktop_ai_load_pump(percent, log_changed);
 }
 
 static int text_equal(const char *a, const char *b)
@@ -69,6 +73,25 @@ static int text_equal(const char *a, const char *b)
     if (!a || !b) return 0;
     while (a[i] && b[i] && a[i] == b[i]) ++i;
     return a[i] == 0 && b[i] == 0;
+}
+
+static int parse_test_size(const char *text, uint32_t *bytes)
+{
+    if (!text || !bytes || *text < '0' || *text > '9') return 0;
+    uint32_t value = 0;
+    while (*text >= '0' && *text <= '9') {
+        uint32_t digit = (uint32_t)(*text++ - '0');
+        if (value > (0x7FFFFFFFu - digit) / 10u) return 0;
+        value = value * 10u + digit;
+    }
+    uint32_t multiplier = 1;
+    if (*text == 'K' || *text == 'k') { multiplier = 1024u; ++text; }
+    else if (*text == 'M' || *text == 'm') { multiplier = 1024u * 1024u; ++text; }
+    if (*text == 'B' || *text == 'b') ++text;
+    if (*text != '\0' || value == 0 || value > 0x7FFFFFFFu / multiplier)
+        return 0;
+    *bytes = value * multiplier;
+    return 1;
 }
 
 QIAssistant::QIAssistant(QWidget *parent, const char *name)
@@ -80,11 +103,13 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_scrollOffset = 0;
     m_loadPercent = 0;
     m_loadActive = false;
+    m_liveLogLen = 0;
+    m_liveLog[0] = 0;
     m_output[0] = 0;
     m_command[0] = 0;
     appendLine("HILLSON OS AI ASSISTANT 0.1");
     appendLine("Native desktop panel | i386 user space");
-    appendLine("Model file: `ai file load --test 100M` tests USB reads; `--all` loads it");
+    appendLine("Model file: `ai file load --test SIZE` tests USB; `--all` loads it");
     appendLine("Type help for available commands.");
     if (!g_orchestratorReady) {
         ai_orch_init();
@@ -150,7 +175,7 @@ void QIAssistant::showHelp()
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
     appendLine("  ask TEXT   - model chat (not yet connected)");
-    appendLine("  ai file load --test 100M - stream-test first 100 MiB, then return");
+    appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
     appendLine("  agents     - list registered agents");
@@ -231,15 +256,26 @@ void QIAssistant::executeCommand()
         m_outputLen = 0;
         m_output[0] = 0;
         m_scrollOffset = 0;
-    } else if (text_equal(cmd, "ai file load --test 100M")) {
-        appendLine("[Model test] Reading up to 100 MiB from /usb (no weight allocation)...");
-        beginLoadProgress();
-        g_aiAssistant = this;
-        int rc = ai_inference_test_load_model(100u * 1024u * 1024u, ai_load_progress);
-        g_aiAssistant = 0;
-        endLoadProgress(rc == 0);
-        appendLine(rc == 0 ? "[Model test] Passed; no model remains loaded." :
-                             "[Model test] Failed; inspect `ai log`.");
+    } else if (ai_starts_with(cmd, "ai file load --test ")) {
+        uint32_t test_bytes;
+        if (!parse_test_size(cmd + 20, &test_bytes)) {
+            appendLine("[Usage] ai file load --test SIZE (examples: 1M, 5M, 100M; K/M)");
+        } else {
+            append("[Model test] Streaming up to ");
+            appendNumber(test_bytes);
+            appendLine(" bytes from /usb; no weight allocation.");
+            beginLoadProgress();
+            g_aiAssistant = this;
+            /* Show the command and the newest log before entering any
+             * synchronous filesystem/USB operation. */
+            refreshLiveLog();
+            desktop_ai_load_pump(0, 1);
+            int rc = ai_inference_test_load_model(test_bytes, ai_load_progress);
+            g_aiAssistant = 0;
+            endLoadProgress(rc == 0);
+            appendLine(rc == 0 ? "[Model test] Passed; no model remains loaded." :
+                                 "[Model test] Failed; inspect `ai log`.");
+        }
     } else if (text_equal(cmd, "ai file load --all") || text_equal(cmd, "ai file load")) {
         if (ai_inference_model_is_loaded()) {
             appendLine("[Model] Local GGUF is already loaded.");
@@ -352,6 +388,24 @@ void QIAssistant::reportLoadProgress(uint32_t percent)
     m_loadPercent = percent;
 }
 
+bool QIAssistant::refreshLiveLog()
+{
+    char snapshot[4096];
+    int n = read_ai_log(snapshot, sizeof(snapshot));
+    if (n < 0) return false;
+    if (n >= (int)sizeof(m_liveLog)) n = sizeof(m_liveLog) - 1;
+    if (n == m_liveLogLen) {
+        int same = 1;
+        for (int i = 0; i < n; ++i)
+            if (snapshot[i] != m_liveLog[i]) { same = 0; break; }
+        if (same) return false;
+    }
+    for (int i = 0; i < n; ++i) m_liveLog[i] = snapshot[i];
+    m_liveLog[n] = 0;
+    m_liveLogLen = n;
+    return true;
+}
+
 void QIAssistant::beginLoadProgress()
 {
     m_loadPercent = 0;
@@ -391,6 +445,30 @@ void QIAssistant::paintEvent(QPainter *painter)
     }
 
     int bodyY = m_loadActive ? 38 : 24;
+    int logRows = 0;
+    if (m_liveLogLen > 0) {
+        const char *p = m_liveLog;
+        int lines = 0;
+        while (*p) { if (*p++ == '\n') ++lines; }
+        logRows = lines < 4 ? lines : 4;
+        if (logRows == 0) logRows = 1;
+        int skipLines = lines - logRows;
+        p = m_liveLog;
+        while (skipLines > 0 && *p) { if (*p++ == '\n') --skipLines; }
+        painter->setColor(0x0000D8FF);
+        painter->drawText(x + 8, y + bodyY + 1, "Live AI log:");
+        ++bodyY;
+        for (int row = 0; row < logRows; ++row) {
+            char text[128]; int n = 0;
+            while (*p && *p != '\n' && n < 126) text[n++] = *p++;
+            while (*p && *p != '\n') ++p;
+            if (*p == '\n') ++p;
+            text[n] = 0;
+            painter->setColor(0x00B8D8A8);
+            painter->drawText(x + 8, y + bodyY + 1 + row * 9, text);
+        }
+        bodyY += logRows * 9 + 5;
+    }
     painter->setClipRect(x + 4, y + bodyY, m_w - 8, m_h - bodyY - 24);
     int visible = (m_h - bodyY - 24) / 10;
     int line = 0, skip = m_scrollOffset;

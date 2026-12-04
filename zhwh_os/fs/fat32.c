@@ -1129,13 +1129,24 @@ int fat32_read(struct file *file, char *buffer, uint32_t size)
             break;
         }
 
-        /* Read the cluster from disk */
+        /* Read only the sectors touched by this request.  In particular, a
+         * tiny probe (for example 16 bytes) must not turn into an entire
+         * multi-sector cluster transfer over synchronous USB MSC. */
         uint32_t first_sec = fs->data_start_lba +
                              (cl - 2) * fs->sec_per_cluster;
+        uint32_t sector_size = fs->bytes_per_sec;
+        if (sector_size == 0 || offset_in_cluster >= cluster_size) {
+            kfree(cluster_buf);
+            return read_total > 0 ? (int)read_total : -1;
+        }
+        uint32_t first_read_sector = offset_in_cluster / sector_size;
+        uint32_t last_read_sector =
+            (offset_in_cluster + chunk - 1) / sector_size;
+        uint32_t read_sectors = last_read_sector - first_read_sector + 1;
         if (usb_msd_read((struct ata_dev_s *)fs->usb_dev,
-                         fs->part_lba + first_sec,
-                         fs->sec_per_cluster,
-                         (uintptr_t)cluster_buf) < 0) {
+                         fs->part_lba + first_sec + first_read_sector,
+                         (int)read_sectors,
+                         (uintptr_t)(cluster_buf + first_read_sector * sector_size)) < 0) {
             kfree(cluster_buf);
             return read_total > 0 ? (int)read_total : -1;
         }

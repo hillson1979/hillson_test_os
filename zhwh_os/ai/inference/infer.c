@@ -43,6 +43,9 @@ static uint64_t load_total_bytes;
 static uint64_t loaded_bytes;
 static uint32_t next_progress_percent = 5;
 static void (*load_progress_callback)(uint32_t percent);
+/* Keep each synchronous VFS/USB read short so the desktop pump can service
+ * mouse input and refresh the live log between reads. */
+static char ai_test_read_buffer[4 * 1024];
 static model_t desktop_model;
 static gguf_ctx_t desktop_gguf;
 static int desktop_model_loaded;
@@ -243,7 +246,7 @@ static int load_tensor(gguf_ctx_t *ctx, const char *name, void **ptr,
                 if (load_progress_callback) {
                     uint32_t percent = load_total_bytes
                         ? (uint32_t)((loaded_bytes * 100u) / load_total_bytes) : 0;
-                    percent = (percent / 5u) * 5u;
+                    percent = (percent / 1u) * 1u;
                     load_progress_callback(percent);
                 }
             }
@@ -259,7 +262,7 @@ static int load_tensor(gguf_ctx_t *ctx, const char *name, void **ptr,
                 if (load_progress_callback) {
                     uint32_t percent = load_total_bytes
                         ? (uint32_t)((loaded_bytes * 100u) / load_total_bytes) : 0;
-                    percent = (percent / 5u) * 5u;
+                    percent = (percent / 1u) * 1u;
                     if (percent > 95) percent = 95;
                     load_progress_callback(percent);
                 }
@@ -436,40 +439,48 @@ int ai_inference_test_load_model(uint32_t max_bytes,
                                  void (*progress)(uint32_t percent)) {
     if (max_bytes == 0) return -1;
     char model_path[160];
+    /* Paint the test state before any synchronous USB enumeration/open call,
+     * so the user can distinguish the bounded test from a full model load. */
     gguf_log_event("[AI-TEST] bounded model read test started\n");
+    if (progress) progress(0);
+    gguf_log_event("[AI-TEST] discovering model in /usb\n");
+    if (progress) progress(0);
     if (find_model_path(model_path, sizeof(model_path)) < 0) {
         gguf_log_event("[AI-TEST] model discovery failed\n");
+        if (progress) progress(0);
         return -1;
     }
+    gguf_log_event("[AI-TEST] model discovered; opening file\n");
+    if (progress) progress(0);
 
     int fd = open(model_path, O_RDONLY);
     if (fd < 0) {
         gguf_log_event("[AI-TEST] model open failed\n");
+        if (progress) progress(0);
         return -1;
     }
-    char chunk[4096];
-    uint32_t total = 0, next_report = 64u * 1024u;
+    if (progress) progress(0);
+    uint32_t total = 0;
     uint32_t magic = 0;
     int status = 0;
-    if (progress) progress(0);
     while (total < max_bytes) {
         uint32_t want = max_bytes - total;
-        if (want > sizeof(chunk)) want = sizeof(chunk);
-        int got = read(fd, chunk, (int)want);
+        if (want > sizeof(ai_test_read_buffer)) want = sizeof(ai_test_read_buffer);
+        int got = read(fd, ai_test_read_buffer, (int)want);
         if (got < 0) { status = -1; break; }
         if (got == 0) break;
         if (total == 0) {
             if (got < 4) { status = -1; break; }
-            memcpy(&magic, chunk, sizeof(magic));
+            memcpy(&magic, ai_test_read_buffer, sizeof(magic));
             if (magic != GGUF_MAGIC) { status = -1; break; }
         }
         total += (uint32_t)got;
-        if (progress && (total >= next_report || total == max_bytes)) {
+        if (progress) {
             uint32_t percent = (uint32_t)(((uint64_t)total * 100u) / max_bytes);
-            percent = (percent / 5u) * 5u;
             if (percent > 100) percent = 100;
+            /* Pump mouse events between bounded reads; the desktop redraws
+             * only when this integer percentage changes. */
             progress(percent);
-            next_report = total + 64u * 1024u;
         }
     }
     close(fd);

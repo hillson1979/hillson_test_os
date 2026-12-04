@@ -12,6 +12,7 @@ public:
     const char *className() const override { return "QIAssistant"; }
     bool keyPressQt(int qtKey, int unicode, bool shift);
     void reportLoadProgress(uint32_t percent);
+    bool refreshLiveLog();
     void beginLoadProgress();
     void endLoadProgress(bool success);
 private:
@@ -30,6 +31,8 @@ private:
     int m_scrollOffset;
     uint32_t m_loadPercent;
     bool m_loadActive;
+    char m_liveLog[4096];
+    int m_liveLogLen;
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,
