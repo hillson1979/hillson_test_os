@@ -232,7 +232,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  ai start      - open the AI assistant window\n");
         appendOutput("  ai log save   - save AI runtime log to /usb/AI.log\n");
         appendOutput("  usb status    - show asynchronous USB state\n");
-        appendOutput("  net.if  - ifconfig\n");
+        appendOutput("  ifconfig | net.if - show network interfaces\n");
         appendOutput("  net.up        - bring interface up\n");
         appendOutput("  net.arp       - ARP table\n");
         appendOutput("  net.regs      - dump NIC registers\n");
@@ -268,9 +268,53 @@ void QTerminal::runBuiltin(const char *cmd) {
         lspci();
         return;
     }
-    if (cmd[0]=='n' && cmd[1]=='e' && cmd[2]=='t' && cmd[3]=='.'&& cmd[4]=='i'&& cmd[5]=='f') {
-        appendOutput("--- Network ifconfig---\n");
-        net_ifconfig();
+    if ((cmd[0]=='i' && cmd[1]=='f' && cmd[2]=='c' && cmd[3]=='o' &&
+         cmd[4]=='n' && cmd[5]=='f' && cmd[6]=='i' && cmd[7]=='g' && cmd[8]==0) ||
+        (cmd[0]=='n' && cmd[1]=='e' && cmd[2]=='t' && cmd[3]=='.' &&
+         cmd[4]=='i' && cmd[5]=='f' && cmd[6]==0)) {
+        struct net_ifinfo {
+            char name[16];
+            uint8_t mac[6];
+            uint16_t mtu;
+            uint32_t ip, netmask, gateway, flags;
+        } info[16];
+        int count;
+        __asm__ volatile("int $0x80" : "=a"(count)
+                         : "a"(95), "b"(info), "c"(16)
+                         : "memory", "cc");
+        appendOutput("Network interfaces:\n");
+        if (count < 0) {
+            appendOutput("  ifconfig: interface query failed\n");
+            return;
+        }
+        if (count == 0) {
+            appendOutput("  (no interfaces)\n");
+            return;
+        }
+        for (int i = 0; i < count; ++i) {
+            char number[16], byte[3];
+            appendOutput(info[i].name);
+            appendOutput((info[i].flags & 2u) ? "  [selected]" : "");
+            appendOutput((info[i].flags & 4u) ? "  connected\n" :
+                         ((info[i].flags & 1u) ? "  available\n" : "  down\n"));
+            appendOutput("  mac ");
+            for (int b = 0; b < 6; ++b) {
+                byte[0] = hex(info[i].mac[b] >> 4);
+                byte[1] = hex(info[i].mac[b]); byte[2] = 0;
+                appendOutput(byte); appendOutput(b == 5 ? "\n" : ":");
+            }
+            uint32_t values[3] = {info[i].ip, info[i].netmask, info[i].gateway};
+            const char *labels[3] = {"  inet ", "  mask ", "  gateway "};
+            for (int v = 0; v < 3; ++v) {
+                appendOutput(labels[v]);
+                for (int o = 3; o >= 0; --o) {
+                    decstr((int)((values[v] >> (o * 8)) & 255u), number);
+                    appendOutput(number); appendOutput(o ? "." : "\n");
+                }
+            }
+            appendOutput("  mtu "); decstr(info[i].mtu, number);
+            appendOutput(number); appendOutput("\n");
+        }
         return;
     }
     if (cmd[0]=='n' && cmd[1]=='e' && cmd[2]=='t' && cmd[3]=='l' && cmd[4]=='o' && cmd[5]=='g') {
@@ -326,7 +370,40 @@ void QTerminal::runBuiltin(const char *cmd) {
         if (a[0]=='s' && a[1]=='t' && a[2]=='a' && a[3]=='t' && a[4]=='u' && a[5]=='s' && a[6]==0) {
             int state; __asm__ volatile("int $0x80":"=a"(state):"a"(35):"memory");
             static const char *names[]={"absent","firmware loading","ready","scanning","target found","authenticating","associating","WPA2 handshake","connected","failed"};
-            appendOutput("Wi-Fi: "); appendOutput(state>=0 && state<10 ? names[state] : "unavailable"); appendOutput("\n"); return;
+            appendOutput("Wi-Fi: "); appendOutput(state>=0 && state<10 ? names[state] : "unavailable"); appendOutput("\n");
+            if (state == 8) {
+                struct wifi_ifinfo {
+                    char name[16]; uint8_t mac[6]; uint16_t mtu;
+                    uint32_t ip, netmask, gateway, flags;
+                } info[16];
+                int count;
+                __asm__ volatile("int $0x80" : "=a"(count)
+                                 : "a"(95), "b"(info), "c"(16)
+                                 : "memory", "cc");
+                for (int i = 0; i < count; ++i) {
+                    if (!(info[i].flags & 4u)) continue;
+                    char number[16], byte[3];
+                    appendOutput("Interface: "); appendOutput(info[i].name);
+                    appendOutput((info[i].flags & 2u) ? " (selected)\n" : "\n");
+                    appendOutput("MAC: ");
+                    for (int b = 0; b < 6; ++b) {
+                        byte[0]=hex(info[i].mac[b]>>4); byte[1]=hex(info[i].mac[b]); byte[2]=0;
+                        appendOutput(byte); appendOutput(b==5 ? "\n" : ":");
+                    }
+                    uint32_t values[3]={info[i].ip,info[i].netmask,info[i].gateway};
+                    const char *labels[3]={"IPv4: ","Netmask: ","Gateway: "};
+                    for (int v=0;v<3;++v) {
+                        appendOutput(labels[v]);
+                        for (int o=3;o>=0;--o) {
+                            decstr((int)((values[v]>>(o*8))&255u),number);
+                            appendOutput(number); appendOutput(o ? "." : "\n");
+                        }
+                    }
+                }
+            } else if (state >= 0 && state != 0) {
+                appendOutput("Use: wifi connect <SSID> <password>\n");
+            }
+            return;
         }
         if (a[0]=='d' && a[1]=='i' && a[2]=='s' && a[3]=='c' && a[4]=='o' && a[5]=='n' && a[6]=='n' && a[7]=='e' && a[8]=='c' && a[9]=='t' && a[10]==0) {
             appendOutput(wifi_disconnect()==0 ? "Wi-Fi disconnected.\n" : "Wi-Fi adapter is absent.\n"); return;

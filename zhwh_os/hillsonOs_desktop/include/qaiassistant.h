@@ -24,6 +24,7 @@ private:
     void showStatus();
     void runDiagnostics();
     void showMemory();
+    void askGranite(const char *prompt);
     char m_output[8192];
     int m_outputLen;
     char m_command[192];
@@ -31,6 +32,7 @@ private:
     int m_scrollOffset;
     uint32_t m_loadPercent;
     bool m_loadActive;
+    bool m_chatMode;
     char m_liveLog[16384];
     int m_liveLogLen;
 };

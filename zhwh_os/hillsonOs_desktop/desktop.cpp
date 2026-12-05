@@ -48,11 +48,16 @@ struct ai_load_pump_state {
     uint32_t last_percent;
 };
 static ai_load_pump_state *g_ai_load_pump_state;
+static QHillsonKeyboardHandler g_kbd;
 
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw) {
     ai_load_pump_state *s = g_ai_load_pump_state;
     if (!s || !s->desktop) return;
     yield_cpu();
+
+    /* Do not replay key-repeat events as empty commands after a synchronous
+     * model load or network request returns. */
+    while (g_kbd.poll()) { }
 
     input_event_t ev;
     int got_input = 0;
@@ -138,8 +143,6 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw) {
 }
 
 // Qt keyboard handler — replaces manual scancode parsing
-static QHillsonKeyboardHandler g_kbd;
-
 // Icon click callbacks
 static QDesktop *g_desktop = nullptr;
 

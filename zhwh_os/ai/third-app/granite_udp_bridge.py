@@ -13,11 +13,16 @@ MAX_REQUEST = 512
 MAX_REPLY = 1400
 
 
-def ask_llama(api_url: str, model: str, prompt: str, timeout: float) -> str:
+def ask_llama(
+    api_url: str,
+    model: str,
+    messages: list[dict[str, str]],
+    timeout: float,
+) -> str:
     body = json.dumps(
         {
             "model": model,
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "max_tokens": 256,
             "stream": False,
         },
@@ -54,6 +59,7 @@ def run(args: argparse.Namespace) -> None:
         f"Granite UDP bridge on {args.listen}:{args.port} -> {args.api_url}",
         flush=True,
     )
+    conversations: dict[str, list[dict[str, str]]] = {}
     while True:
         packet, peer = udp.recvfrom(MAX_REQUEST)
         if len(packet) < 8 or packet[:4] != MAGIC:
@@ -66,7 +72,15 @@ def run(args: argparse.Namespace) -> None:
             continue
         if not prompt:
             continue
-        answer = ask_llama(args.api_url, args.model, prompt, args.timeout)
+        messages = conversations.setdefault(peer[0], [])
+        messages.append({"role": "user", "content": prompt})
+        if len(messages) > args.history_messages:
+            del messages[:-args.history_messages]
+        answer = ask_llama(args.api_url, args.model, messages, args.timeout)
+        if not answer.startswith("[bridge]"):
+            messages.append({"role": "assistant", "content": answer})
+            if len(messages) > args.history_messages:
+                del messages[:-args.history_messages]
         answer_bytes = utf8_limit(answer, MAX_REPLY - 8)
         destination = (peer[0], args.reply_port)
         udp.sendto(packet[:8] + answer_bytes, destination)
@@ -88,6 +102,12 @@ def main() -> None:
     )
     parser.add_argument("--model", default="granite")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument(
+        "--history-messages",
+        type=int,
+        default=12,
+        help="maximum user/assistant messages retained per client IP",
+    )
     run(parser.parse_args())
 
 

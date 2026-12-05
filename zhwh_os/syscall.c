@@ -36,6 +36,7 @@ static uint32_t graph_trace_clock(void)
 #define SYS_AI_LOG_APPEND 91
 #define SYS_AI_LOG_SAVE 92
 #define SYS_AI_LOG_READ 94
+#define SYS_NET_IFINFO 95
 #define SYS_REBOOT 93
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
 #define SYS_GRAPH_PRESENT 88
@@ -1678,7 +1679,6 @@ void syscall_dispatch(struct trapframe *tf) {
                    octets[0], octets[1], octets[2], octets[3], dst_ip);
 
             // 2. ??????????????????
-            extern net_device_t *net_device_get_default(void);
             extern int net_get_device_count(void);
             extern net_device_t **net_get_all_devices(void);
 
@@ -1771,21 +1771,37 @@ void syscall_dispatch(struct trapframe *tf) {
             int count = net_get_device_count();
             net_device_t **devices = net_get_all_devices();
 
-            // ?????????????????????????????????loopback???????????????????????????
-            for (int i = 0; i < count; i++) {
-                if (devices[i] && devices[i]->send != NULL) {
-                    if (strcmp(devices[i]->name, "lo") != 0) {
+            if (current_net_device[0] != '\0') {
+                for (int i = 0; i < count; i++) {
+                    if (devices[i] &&
+                        strcmp(devices[i]->name, current_net_device) == 0) {
                         dev = devices[i];
-                        printf("[syscall] Polling on device: %s\n", dev->name);
+                        break;
+                    }
+                }
+            } else {
+                for (int i = 0; i < count; i++) {
+                    if (devices[i] && devices[i]->send != NULL &&
+                        strcmp(devices[i]->name, "lo") != 0) {
+                        dev = devices[i];
                         break;
                     }
                 }
             }
 
             if (dev) {
-                // ???????????????????????????????????????e1000???
-                extern void e1000_poll_rx(net_device_t *dev);
-                e1000_poll_rx(dev);
+                if (strcmp(dev->name, "wlan1") == 0) {
+                    extern void usb_poll_interrupts(void);
+                    usb_poll_interrupts();
+                    aic8800dc_wifi_poll();
+                } else if (strcmp(dev->name, "wlan0") == 0) {
+                    extern void usb_poll_interrupts(void);
+                    usb_poll_interrupts();
+                    rtl8188eu_wifi_poll();
+                } else {
+                    extern void e1000_poll_rx(net_device_t *dev);
+                    e1000_poll_rx(dev);
+                }
             } else {
                 printf("[syscall] No network device available\n");
             }
@@ -2880,6 +2896,57 @@ void syscall_dispatch(struct trapframe *tf) {
                 usb_printk("usb log save result=%d mount=%d\n",
                            tf->eax, vfs_mount_active("/usb"));
             }
+            break;
+        }
+        case SYS_NET_IFINFO: {
+            struct net_ifinfo {
+                char name[16];
+                uint8_t mac[6];
+                uint16_t mtu;
+                uint32_t ip;
+                uint32_t netmask;
+                uint32_t gateway;
+                uint32_t flags;
+            };
+            struct net_ifinfo snapshot[16];
+            struct net_ifinfo *user_info = (struct net_ifinfo *)arg1;
+            uint32_t capacity = arg2;
+            int count = net_get_device_count();
+            net_device_t **devices = net_get_all_devices();
+            if (!user_info || capacity == 0) {
+                tf->eax = -1;
+                break;
+            }
+            if (capacity > 16u) capacity = 16u;
+            if (count > (int)capacity) count = (int)capacity;
+            memset(snapshot, 0, sizeof(snapshot));
+            for (int i = 0; i < count; ++i) {
+                net_device_t *dev = devices[i];
+                if (!dev) continue;
+                strncpy(snapshot[i].name, dev->name,
+                        sizeof(snapshot[i].name) - 1);
+                memcpy(snapshot[i].mac, dev->mac_addr, sizeof(snapshot[i].mac));
+                snapshot[i].mtu = dev->mtu;
+                snapshot[i].ip = dev->ip_addr;
+                snapshot[i].netmask = dev->netmask;
+                snapshot[i].gateway = dev->gateway;
+                if (dev->send) snapshot[i].flags |= 1u;
+                if (current_net_device[0] != '\0' &&
+                    strcmp(dev->name, current_net_device) == 0)
+                    snapshot[i].flags |= 2u;
+                if (strcmp(dev->name, "wlan1") == 0 &&
+                    aic8800dc_connection_status() == 8)
+                    snapshot[i].flags |= 4u;
+                if (strcmp(dev->name, "wlan0") == 0 &&
+                    rtl8188eu_wifi_status() == 8)
+                    snapshot[i].flags |= 4u;
+            }
+            if (copy_to_user(user_info, snapshot,
+                             (uint32_t)count * sizeof(snapshot[0])) != 0) {
+                tf->eax = -1;
+                break;
+            }
+            tf->eax = count;
             break;
         }
         case SYS_AI_LOG_APPEND: {

@@ -112,6 +112,12 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     if (ai_wifi_status() != 8) return -6;
     if (ai_net_set_device("wlan1") < 0) return -6;
     if (ai_net_bind_udp(AI_GATEWAY_REPLY_PORT) < 0) return -3;
+    /* The kernel currently exposes one UDP receive slot.  Consume any late
+     * reply from the previous request before sending a new request ID. */
+    for (int stale = 0; stale < 8; ++stale) {
+        int n = ai_net_recv_udp(packet, AI_GATEWAY_PACKET_MAX);
+        if (n < 0) break;
+    }
     int sent = ai_net_send_udp(g_aiGatewayIP, AI_GATEWAY_PORT,
                                request, prompt_len + 8);
     if (sent < 0) {
@@ -242,6 +248,7 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_scrollOffset = 0;
     m_loadPercent = 0;
     m_loadActive = false;
+    m_chatMode = false;
     m_liveLogLen = 0;
     m_liveLog[0] = 0;
     m_output[0] = 0;
@@ -314,7 +321,8 @@ void QIAssistant::showHelp()
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
     appendLine("  api server IPv4 - set Granite host bridge address");
-    appendLine("  ask TEXT   - ask Granite (requires Wi-Fi connected + DHCP)");
+    appendLine("  ask TEXT   - ask Granite and enter ask> conversation mode");
+    appendLine("  exit       - leave ask> conversation mode");
     appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
@@ -381,12 +389,54 @@ void QIAssistant::showMemory()
     if (buf[n - 1] != '\n') append("\n");
 }
 
+void QIAssistant::askGranite(const char *prompt)
+{
+    if (!g_aiGatewayIP[0]) {
+        appendLine("[API] Set relay first: api server <relay IPv4>");
+        return;
+    }
+    char answer[1200];
+    appendLine("[API] Sending prompt to Granite host (120s timeout)...");
+    desktop_ai_load_pump(0, 1);
+    int rc = ai_ask_gateway(prompt, answer, sizeof(answer));
+    if (rc >= 0) {
+        appendLine("[AI]");
+        appendLine(answer);
+    } else if (rc == -2) {
+        appendLine("[API] Prompt is empty or exceeds 504 bytes.");
+    } else if (rc == -3) {
+        appendLine("[API] Could not bind UDP reply port 45001.");
+    } else if (rc == -6) {
+        appendLine("[API] Wi-Fi is not connected. Run wifi connect, then wifi status.");
+    } else if (rc == -4) {
+        append("[API] UDP send failed, kernel error=");
+        if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
+        else appendNumber((uint32_t)g_aiLastNetError);
+        appendLine("");
+    } else {
+        appendLine("[API] Relay timed out; verify relay IP and service.");
+    }
+}
+
 void QIAssistant::executeCommand()
 {
     m_command[m_commandLen] = 0;
     appendLine("");
     const char *cmd = m_command;
     while (*cmd == ' ') ++cmd;
+
+    if (m_chatMode) {
+        if (text_equal(cmd, "exit")) {
+            m_chatMode = false;
+            appendLine("[API] Conversation mode ended.");
+        } else if (*cmd) {
+            askGranite(cmd);
+        }
+        m_commandLen = 0;
+        m_command[0] = 0;
+        append(m_chatMode ? "ask> " : "> ");
+        return;
+    }
 
     if (text_equal(cmd, "help")) showHelp();
     else if (text_equal(cmd, "status")) showStatus();
@@ -506,6 +556,7 @@ void QIAssistant::executeCommand()
         if (!g_aiGatewayIP[0]) {
             appendLine("[API] Set relay first: api server <relay IPv4>");
         } else {
+            m_chatMode = true;
             char answer[1200];
             appendLine("[API] Sending prompt to Granite host (120s timeout)...");
             desktop_ai_load_pump(0, 1);
@@ -523,7 +574,12 @@ void QIAssistant::executeCommand()
                 appendLine("[API] Then verify: wifi status");
             } else if (rc == -4) {
                 append("[API] UDP send failed, kernel error=");
-                appendNumber(g_aiLastNetError);
+                if (g_aiLastNetError < 0) {
+                    append("-");
+                    appendNumber((uint32_t)(-g_aiLastNetError));
+                } else {
+                    appendNumber((uint32_t)g_aiLastNetError);
+                }
                 appendLine("");
                 if (g_aiLastNetError == -19)
                     appendLine("[API] Wi-Fi link/device is unavailable; reconnect first.");
@@ -539,7 +595,7 @@ void QIAssistant::executeCommand()
 
     m_commandLen = 0;
     m_command[0] = 0;
-    append("> ");
+    append(m_chatMode ? "ask> " : "> ");
 }
 
 bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)

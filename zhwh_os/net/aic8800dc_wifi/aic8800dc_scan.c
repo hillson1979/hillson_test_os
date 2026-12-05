@@ -441,12 +441,16 @@ void aic8800dc_wifi_poll(void)
                    ((uint32_t)aic8800dc_net_rx[off + 1u] << 8);
             if (!plen || plen > 1600u || off + 60u + plen > (uint32_t)n)
                 break;
-            if (aic8800dc_net_rx[off + 2u] == 0u)
-                aic8800dc_deliver_rx(aic8800dc_net_rx + off + 60u, plen,
-                    plen >= 32u &&
-                    (aic8800dc_net_rx[off + 60u] & 0x0cu) == 8u &&
-                    (aic8800dc_net_rx[off + 61u] & 3u) == 2u,
+            if (aic8800dc_net_rx[off + 2u] == 0u) {
+                const uint8_t *frame = aic8800dc_net_rx + off + 60u;
+                int ethernet = plen >= ETH_HDR_LEN &&
+                    ((frame[12] == 0x08u && frame[13] == 0x00u) ||
+                     (frame[12] == 0x08u && frame[13] == 0x06u));
+                int ieee80211 = !ethernet && plen >= 32u &&
+                    (frame[0] & 0x0cu) == 8u && (frame[1] & 3u) == 2u;
+                aic8800dc_deliver_rx(frame, plen, ieee80211,
                     (aic8800dc_net_rx[off + 36u] >> 2) & 7u);
+            }
             step = (plen + 60u + 3u) & ~3u;
             off += step;
         }
