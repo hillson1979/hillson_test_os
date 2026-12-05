@@ -78,9 +78,26 @@ static void ai_log_text(const char *prefix, const char *value) {
     gguf_log_event(message);
 }
 
+/* Persist a diagnostic checkpoint only at an I/O boundary, never from a
+ * FAT32/USB read callback. This preserves evidence if the following open or
+ * read stalls before the desktop can return to its normal save path. */
+static int ai_log_save_checkpoint(void) {
+    int result;
+    __asm__ volatile("int $0x80"
+        : "=a"(result)
+        : "a"(92)
+        : "memory", "cc");
+    return result;
+}
+
 int model_load_gguf(const char *path, model_t *model, gguf_ctx_t *ctx) {
     if (!path || !model || !ctx) return -1;
     memset(model, 0, sizeof(*model));
+    gguf_log_event("[AI] saving diagnostic checkpoint before GGUF open\n");
+    if (ai_log_save_checkpoint() == 0)
+        gguf_log_event("[AI] pre-open diagnostic checkpoint saved\n");
+    else
+        gguf_log_event("[AI] pre-open diagnostic checkpoint failed\n");
     if (gguf_open(path, ctx) < 0) return -1;
     if (ctx->n_vocab != 49155 || ctx->n_embd != 2048 || ctx->n_head != 32 ||
         ctx->n_head_kv != 8 || ctx->n_layer != 40 || ctx->n_ff != 8192 ||
@@ -453,12 +470,21 @@ int ai_inference_test_load_model(uint32_t max_bytes,
     gguf_log_event("[AI-TEST] model discovered; opening file\n");
     if (progress) progress(0);
 
+    /* This is deliberately before open(): if FAT32 directory lookup stalls,
+     * the preceding discovery/USB trace is still available on the USB disk. */
+    gguf_log_event("[AI-TEST] saving pre-open diagnostic checkpoint\n");
+    if (ai_log_save_checkpoint() == 0)
+        gguf_log_event("[AI-TEST] pre-open checkpoint saved\n");
+    else
+        gguf_log_event("[AI-TEST] pre-open checkpoint failed\n");
+
     int fd = open(model_path, O_RDONLY);
     if (fd < 0) {
         gguf_log_event("[AI-TEST] model open failed\n");
         if (progress) progress(0);
         return -1;
     }
+    gguf_log_event("[AI-TEST] model open returned a valid handle\n");
     if (progress) progress(0);
     uint32_t total = 0;
     uint32_t magic = 0;
@@ -466,7 +492,17 @@ int ai_inference_test_load_model(uint32_t max_bytes,
     while (total < max_bytes) {
         uint32_t want = max_bytes - total;
         if (want > sizeof(ai_test_read_buffer)) want = sizeof(ai_test_read_buffer);
+        if (total == 0) {
+            gguf_log_event("[AI-TEST] issuing first model read\n");
+            if (progress) progress(0);
+        }
         int got = read(fd, ai_test_read_buffer, (int)want);
+        if (total == 0) {
+            gguf_log_event(got < 0 ? "[AI-TEST] first model read returned error\n" :
+                           got == 0 ? "[AI-TEST] first model read returned EOF\n" :
+                                      "[AI-TEST] first model read returned data\n");
+            if (progress) progress(0);
+        }
         if (got < 0) { status = -1; break; }
         if (got == 0) break;
         if (total == 0) {

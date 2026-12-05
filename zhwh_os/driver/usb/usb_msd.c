@@ -32,6 +32,7 @@
 #include <kernel/cdrom.h>
 #include <kernel/hillsonos.h>
 #include <mm/kheap.h>
+#include <usb_log.h>
 
 #define SCSI_CMD_TEST_UNIT_READY        0x00
 #define SCSI_CMD_REQUEST_SENSE          0x03
@@ -248,8 +249,15 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
     size_t len = __len;
     uint32_t tag;
     uint32_t blksz = iface->bytes_per_sector;
+    int trace_read = (cmd == SCSI_CMD_READ);
 
+    if (trace_read)
+        ai_log_write("[AI-MSC] READ waiting for device lock\n",
+                     sizeof("[AI-MSC] READ waiting for device lock\n") - 1);
     kernel_mutex_lock_infinite_wait(&iface->usb->lock);
+    if (trace_read)
+        ai_log_write("[AI-MSC] READ device lock acquired\n",
+                     sizeof("[AI-MSC] READ device lock acquired\n") - 1);
 
     tag = iface->cur_tag++;
     prep_scsi_cmd(&cbw, tag, cmd, lba, len, blksz);
@@ -257,7 +265,15 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
     usb_setup_transfer(iface->usb, iface->endpoint_out, &transfer, USB_TRANSFER_BULK);
     usb_out_transaction(&transfer, 0, &cbw, 31);
     usb_schedule_transfer(&transfer);
+    if (trace_read)
+        ai_log_write("[AI-MSC] READ waiting for CBW completion\n",
+                     sizeof("[AI-MSC] READ waiting for CBW completion\n") - 1);
     usb_wait_transfer(&transfer);
+    if (trace_read)
+        ai_log_write(transfer.success ? "[AI-MSC] CBW completed\n" :
+                                        "[AI-MSC] CBW failed\n",
+                     transfer.success ? sizeof("[AI-MSC] CBW completed\n") - 1 :
+                                         sizeof("[AI-MSC] CBW failed\n") - 1);
     usb_delete_transfer(&transfer);
 
     if(!transfer.success)
@@ -278,7 +294,15 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
         usb_setup_transfer(iface->usb, iface->endpoint_in, &transfer, USB_TRANSFER_BULK);
         usb_in_transaction(&transfer, 0, buf, len);
         usb_schedule_transfer(&transfer);
+        if (trace_read)
+            ai_log_write("[AI-MSC] READ waiting for data stage\n",
+                         sizeof("[AI-MSC] READ waiting for data stage\n") - 1);
         usb_wait_transfer(&transfer);
+        if (trace_read)
+            ai_log_write(transfer.success ? "[AI-MSC] data stage completed\n" :
+                                            "[AI-MSC] data stage failed\n",
+                         transfer.success ? sizeof("[AI-MSC] data stage completed\n") - 1 :
+                                             sizeof("[AI-MSC] data stage failed\n") - 1);
         usb_delete_transfer(&transfer);
 
         if(!transfer.success)
@@ -295,7 +319,15 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
     usb_setup_transfer(iface->usb, iface->endpoint_in, &transfer, USB_TRANSFER_BULK);
     usb_in_transaction(&transfer, 0, statbuf, 13);
     usb_schedule_transfer(&transfer);
+    if (trace_read)
+        ai_log_write("[AI-MSC] READ waiting for CSW stage\n",
+                     sizeof("[AI-MSC] READ waiting for CSW stage\n") - 1);
     usb_wait_transfer(&transfer);
+    if (trace_read)
+        ai_log_write(transfer.success ? "[AI-MSC] CSW completed\n" :
+                                        "[AI-MSC] CSW failed\n",
+                     transfer.success ? sizeof("[AI-MSC] CSW completed\n") - 1 :
+                                         sizeof("[AI-MSC] CSW failed\n") - 1);
     usb_delete_transfer(&transfer);
 
     if(!transfer.success)

@@ -31,7 +31,25 @@ void QDesktopWindow::setContent(QWidget *content) {
     if (m_content == content) return;
     delete m_content;
     m_content = content;
-    if (m_content) m_content->setParent(nullptr);
+    if (m_content) {
+        m_content->setParent(nullptr);
+        m_content->setGeometry(0, 0,
+            m_w - 2 * BORDER_W,
+            m_h - TITLE_H - 3 * BORDER_W);
+    }
+}
+
+void QDesktopWindow::setGeometry(int x, int y, int w, int h) {
+    const int minW = 240;
+    const int minH = 180;
+    if (w < minW) w = minW;
+    if (h < minH) h = minH;
+    QWidget::setGeometry(x, y, w, h);
+    if (m_content) {
+        m_content->setGeometry(0, 0,
+            w - 2 * BORDER_W,
+            h - TITLE_H - 3 * BORDER_W);
+    }
 }
 
 void QDesktopWindow::setTitle(const char *title) {
@@ -95,10 +113,10 @@ QDesktopWindow::HitZone QDesktopWindow::hitTest(int px, int py) const {
         return HIT_MINIMIZE;
 
     // Edges for resize (check corners first)
-    bool onLeft  = (lx < EDGE_SZ);
-    bool onRight = (lx >= m_w - EDGE_SZ);
-    bool onTop   = (ly < EDGE_SZ);
-    bool onBot   = (ly >= m_h - EDGE_SZ);
+    bool onLeft  = (lx < EDGE_SZ * 2);
+    bool onRight = (lx >= m_w - EDGE_SZ * 2);
+    bool onTop   = (ly < EDGE_SZ * 2);
+    bool onBot   = (ly >= m_h - EDGE_SZ * 2);
 
     if (onTop && onLeft)   return HIT_EDGE_NW;
     if (onTop && onRight)  return HIT_EDGE_NE;

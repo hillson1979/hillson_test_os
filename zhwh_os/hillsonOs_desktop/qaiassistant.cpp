@@ -13,12 +13,127 @@ unsigned int time_seconds(void);
 }
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
+#define AI_GATEWAY_PORT 7777
+#define AI_GATEWAY_REPLY_PORT 45001
+#define AI_GATEWAY_PACKET_MAX 1400
+
+static char g_aiGatewayIP[16];
+static uint32_t g_aiRequestId;
+
+static int ai_net_bind_udp(int port)
+{
+    int result;
+    __asm__ volatile("int $0x80" : "=a"(result) : "a"(52), "b"(port)
+                     : "memory", "cc");
+    return result;
+}
+
+static int ai_net_poll_rx()
+{
+    int result;
+    __asm__ volatile("int $0x80" : "=a"(result) : "a"(47)
+                     : "memory", "cc");
+    return result;
+}
+
+static int ai_net_recv_udp(char *buffer, int capacity)
+{
+    int result;
+    __asm__ volatile("int $0x80" : "=a"(result)
+                     : "a"(53), "b"(buffer), "c"(capacity)
+                     : "memory", "cc");
+    return result;
+}
+
+static int ai_net_send_udp(const char *ip, int port, const char *data, int len)
+{
+    int result;
+    __asm__ volatile("int $0x80" : "=a"(result)
+                     : "a"(45), "b"(ip), "c"(port), "d"(data), "S"(len)
+                     : "memory", "cc");
+    return result;
+}
+
+static int ai_valid_ipv4(const char *ip)
+{
+    int octets = 0;
+    const char *p = ip;
+    if (!p || !*p) return 0;
+    while (*p) {
+        int value = 0, digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            value = value * 10 + (*p++ - '0');
+            if (value > 255) return 0;
+            ++digits;
+        }
+        if (!digits) return 0;
+        ++octets;
+        if (*p == '.') { ++p; continue; }
+        return *p == 0 && octets == 4;
+    }
+    return 0;
+}
+
+static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
+{
+    char request[512];
+    char packet[AI_GATEWAY_PACKET_MAX + 1];
+    int prompt_len = 0;
+    while (prompt[prompt_len] && prompt_len < (int)sizeof(request) - 8)
+        ++prompt_len;
+    if (!prompt_len || prompt[prompt_len]) return -2;
+    request[0] = 'H'; request[1] = 'A'; request[2] = 'I'; request[3] = '1';
+    uint32_t request_id = ++g_aiRequestId;
+    request[4] = (char)(request_id >> 24);
+    request[5] = (char)(request_id >> 16);
+    request[6] = (char)(request_id >> 8);
+    request[7] = (char)request_id;
+    for (int i = 0; i < prompt_len; ++i) request[8 + i] = prompt[i];
+
+    if (ai_net_bind_udp(AI_GATEWAY_REPLY_PORT) < 0) return -3;
+    int sent = ai_net_send_udp(g_aiGatewayIP, AI_GATEWAY_PORT,
+                               request, prompt_len + 8);
+    if (sent < 0) return -4;
+
+    /* UDP has no connect timeout: pump RX and desktop input for a bounded
+     * two minutes, checking the single kernel datagram slot once per second. */
+    uint32_t start = time_seconds();
+    for (int elapsed = 0; elapsed < 120; ++elapsed) {
+        ai_net_poll_rx();
+        int n = ai_net_recv_udp(packet, AI_GATEWAY_PACKET_MAX);
+        if (n >= 8 && packet[0] == 'H' && packet[1] == 'A' &&
+            packet[2] == 'I' && packet[3] == '1' &&
+            packet[4] == request[4] && packet[5] == request[5] &&
+            packet[6] == request[6] && packet[7] == request[7]) {
+            int out = n - 8;
+            if (out >= reply_cap) out = reply_cap - 1;
+            for (int i = 0; i < out; ++i) reply[i] = packet[8 + i];
+            reply[out] = 0;
+            return out;
+        }
+        desktop_ai_load_pump(0, elapsed == 0);
+        while ((uint32_t)(time_seconds() - start) < (uint32_t)(elapsed + 1))
+            __asm__ volatile("int $0x80" : : "a"(3) : "memory", "cc");
+    }
+    return -5;
+}
+
 static int read_ai_log(char *buffer, uint32_t capacity)
 {
     int result;
     __asm__ volatile("int $0x80"
         : "=a"(result)
         : "a"(94), "b"(buffer), "c"(capacity)
+        : "memory", "cc");
+    return result;
+}
+
+static int save_ai_log()
+{
+    int result;
+    __asm__ volatile("int $0x80"
+        : "=a"(result)
+        : "a"(92)
         : "memory", "cc");
     return result;
 }
@@ -174,7 +289,8 @@ void QIAssistant::showHelp()
     appendLine("  note TEXT  - save a note in /ai_memory.log");
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
-    appendLine("  ask TEXT   - model chat (not yet connected)");
+    appendLine("  api server IPv4 - set Granite host bridge address");
+    appendLine("  ask TEXT   - ask the Granite model hosted on the LAN");
     appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
@@ -275,6 +391,12 @@ void QIAssistant::executeCommand()
             endLoadProgress(rc == 0);
             appendLine(rc == 0 ? "[Model test] Passed; no model remains loaded." :
                                  "[Model test] Failed; inspect `ai log`.");
+            /* Never write to USB from inside the read/progress path.  Export
+             * only after the synchronous model read has returned, avoiding
+             * nested FAT32 I/O against the same device. */
+            int log_rc = save_ai_log();
+            appendLine(log_rc == 0 ? "[AI log] Automatically saved to /usb/AI.log." :
+                                     "[AI log] Automatic save failed; USB may be unavailable.");
         }
     } else if (text_equal(cmd, "ai file load --all") || text_equal(cmd, "ai file load")) {
         if (ai_inference_model_is_loaded()) {
@@ -288,6 +410,11 @@ void QIAssistant::executeCommand()
             endLoadProgress(rc == 0);
             appendLine(rc == 0 ? "[Model] Load complete; model is resident." :
                                  "[Model] Load failed; check /usb model and system log.");
+            /* Keep disk writes out of the USB read callback to prevent
+             * reentrant FAT32/MSC activity. */
+            int log_rc = save_ai_log();
+            appendLine(log_rc == 0 ? "[AI log] Automatically saved to /usb/AI.log." :
+                                     "[AI log] Automatic save failed; USB may be unavailable.");
         }
     } else if (text_equal(cmd, "ai log")) {
         char log[6000];
@@ -338,8 +465,40 @@ void QIAssistant::executeCommand()
             append("/"); appendNumber(info.step_count); appendLine("");
             if (info.result[0]) appendLine(info.result);
         }
+    } else if (ai_starts_with(cmd, "api server ")) {
+        const char *ip = cmd + 11;
+        if (!ai_valid_ipv4(ip)) {
+            appendLine("[API] Usage: api server <relay IPv4>");
+        } else {
+            int i = 0;
+            while (ip[i] && i < (int)sizeof(g_aiGatewayIP) - 1) {
+                g_aiGatewayIP[i] = ip[i];
+                ++i;
+            }
+            g_aiGatewayIP[i] = 0;
+            append("[API] LAN relay set to "); appendLine(g_aiGatewayIP);
+        }
     } else if (ai_starts_with(cmd, "ask ")) {
-        appendLine("[Model] Use `ai file load --all` to load the local model first.");
+        if (!g_aiGatewayIP[0]) {
+            appendLine("[API] Set relay first: api server <relay IPv4>");
+        } else {
+            char answer[1200];
+            appendLine("[API] Sending prompt to Granite host (120s timeout)...");
+            desktop_ai_load_pump(0, 1);
+            int rc = ai_ask_gateway(cmd + 4, answer, sizeof(answer));
+            if (rc >= 0) {
+                appendLine("[AI]");
+                appendLine(answer);
+            } else if (rc == -2) {
+                appendLine("[API] Prompt is empty or exceeds 504 bytes.");
+            } else if (rc == -3) {
+                appendLine("[API] Could not bind UDP reply port 45001.");
+            } else if (rc == -4) {
+                appendLine("[API] UDP send failed; check network/device setup.");
+            } else {
+                appendLine("[API] Relay timed out; verify relay IP and service.");
+            }
+        }
     } else if (*cmd) appendLine("Unknown command. Type help.");
 
     m_commandLen = 0;
@@ -390,7 +549,7 @@ void QIAssistant::reportLoadProgress(uint32_t percent)
 
 bool QIAssistant::refreshLiveLog()
 {
-    char snapshot[4096];
+    char snapshot[16384];
     int n = read_ai_log(snapshot, sizeof(snapshot));
     if (n < 0) return false;
     if (n >= (int)sizeof(m_liveLog)) n = sizeof(m_liveLog) - 1;
@@ -445,32 +604,19 @@ void QIAssistant::paintEvent(QPainter *painter)
     }
 
     int bodyY = m_loadActive ? 38 : 24;
-    int logRows = 0;
-    if (m_liveLogLen > 0) {
-        const char *p = m_liveLog;
-        int lines = 0;
-        while (*p) { if (*p++ == '\n') ++lines; }
-        logRows = lines < 4 ? lines : 4;
-        if (logRows == 0) logRows = 1;
-        int skipLines = lines - logRows;
-        p = m_liveLog;
-        while (skipLines > 0 && *p) { if (*p++ == '\n') --skipLines; }
-        painter->setColor(0x0000D8FF);
-        painter->drawText(x + 8, y + bodyY + 1, "Live AI log:");
-        ++bodyY;
-        for (int row = 0; row < logRows; ++row) {
-            char text[128]; int n = 0;
-            while (*p && *p != '\n' && n < 126) text[n++] = *p++;
-            while (*p && *p != '\n') ++p;
-            if (*p == '\n') ++p;
-            text[n] = 0;
-            painter->setColor(0x00B8D8A8);
-            painter->drawText(x + 8, y + bodyY + 1 + row * 9, text);
-        }
-        bodyY += logRows * 9 + 5;
+    int available = m_h - bodyY - 24;
+    int logRows = 0, logPanelHeight = 0;
+    if (m_liveLogLen > 0 && available > 24) {
+        /* Use the full vertical space beneath the output/header area down
+         * to the command prompt; the log itself is tail-aligned in it. */
+        logRows = (available - 20) / 9;
+        if (logRows < 1) logRows = 1;
+        logPanelHeight = 14 + logRows * 9;
     }
-    painter->setClipRect(x + 4, y + bodyY, m_w - 8, m_h - bodyY - 24);
-    int visible = (m_h - bodyY - 24) / 10;
+    int outputHeight = available - logPanelHeight;
+    if (outputHeight < 0) outputHeight = 0;
+    painter->setClipRect(x + 4, y + bodyY, m_w - 8, outputHeight);
+    int visible = outputHeight / 10;
     int line = 0, skip = m_scrollOffset;
     const char *p = m_output;
     while (skip > 0 && *p) {
@@ -494,6 +640,39 @@ void QIAssistant::paintEvent(QPainter *painter)
         ++line;
     }
     painter->clearClip();
+
+    /* Keep the live trace docked at the bottom, directly above the command
+     * prompt, so it remains visible while command output scrolls above it. */
+    if (logRows > 0) {
+        int panelX = x + 4;
+        /* Fill from the bottom prompt up to the start of command output;
+         * unused rows above the newest log lines remain intentionally blank. */
+        int panelY = y + m_h - 24 - logPanelHeight;
+        int panelW = m_w - 8;
+        painter->setColor(0x0018202C);
+        painter->fillRect(panelX, panelY, panelW, logPanelHeight);
+        painter->setColor(0x0000D8FF);
+        painter->drawText(x + 8, panelY + 2, "Live AI log (latest):");
+
+        const char *p = m_liveLog;
+        int lines = 0;
+        while (*p) { if (*p++ == '\n') ++lines; }
+        if (m_liveLogLen > 0 && m_liveLog[m_liveLogLen - 1] != '\n') ++lines;
+        int skipLines = lines - logRows;
+        p = m_liveLog;
+        while (skipLines > 0 && *p) {
+            if (*p++ == '\n') --skipLines;
+        }
+        for (int row = 0; row < logRows && *p; ++row) {
+            char text[128]; int n = 0;
+            while (*p && *p != '\n' && n < 126) text[n++] = *p++;
+            while (*p && *p != '\n') ++p;
+            if (*p == '\n') ++p;
+            text[n] = 0;
+            painter->setColor(0x00B8D8A8);
+            painter->drawText(x + 8, panelY + 12 + row * 9, text);
+        }
+    }
 
     painter->setColor(0x00FFFFFF);
     painter->setColor(0x0000FF80);

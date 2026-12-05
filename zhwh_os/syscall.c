@@ -96,17 +96,6 @@ static int usb_mouse_y = 384;
 static uint8_t usb_mouse_buttons = 0;
 static int mouse_last_x = -1, mouse_last_y = -1, mouse_last_buttons = -1;
 static int desktop_usb_runtime_started = 0;
-static int wifi_usb_log_export_pending = 0;
-
-static void queue_usb_log_snapshot_after_wifi(const char *operation)
-{
-    extern void usb_log_snapshot(void);
-    usb_log_snapshot();
-    wifi_usb_log_export_pending = 1;
-    printf("[WiFi] USB log snapshot after %s queued for export\n",
-           operation);
-}
-
 // ???? ?????????????????????????????????????????????????????????????????????
 // ???? ?????????static?????????????????????????????????
 char current_net_device[16] = {0};
@@ -998,7 +987,6 @@ void syscall_dispatch(struct trapframe *tf) {
             } else {
                 tf->eax = rtl8188eu_wifi_scan();
             }
-            queue_usb_log_snapshot_after_wifi("scan");
             break;
         }
         case SYS_WIFI_CONNECT: {
@@ -1025,7 +1013,6 @@ void syscall_dispatch(struct trapframe *tf) {
                 aic8800dc_wifi_connect(kssid, kpassword) :
                 rtl8188eu_wifi_connect(kssid, kpassword);
             for (i = 0; i < (int)sizeof(kpassword); i++) kpassword[i] = 0;
-            queue_usb_log_snapshot_after_wifi("connect");
             break;
         }
         case SYS_WIFI_DISCONNECT: {
@@ -2885,8 +2872,6 @@ void syscall_dispatch(struct trapframe *tf) {
             }
             usb_printk("usb log save: /usb mounted; entering FAT32 save\n");
             tf->eax = fat32_save_log();
-            if (tf->eax == 0)
-                wifi_usb_log_export_pending = 0;
             printf("[syscall] USB log save %s\n",
                    tf->eax == 0 ? "OK" : "failed");
             {
@@ -2931,7 +2916,7 @@ void syscall_dispatch(struct trapframe *tf) {
         case SYS_AI_LOG_READ: {
             char *user_buf = (char *)arg1;
             uint32_t capacity = arg2;
-            if (!user_buf || capacity < 2 || capacity > 8192) {
+            if (!user_buf || capacity < 2 || capacity > 16384) {
                 tf->eax = -1;
                 break;
             }

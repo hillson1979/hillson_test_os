@@ -259,21 +259,45 @@ int fat32_save_ai_log(void)
     extern void ai_log_snapshot(void);
     extern void *ai_log_get_buf(void);
     extern int ai_log_get_size(void);
+    extern void ai_log_write(const char *text, int length);
+    extern int usb_printk(const char *fmt, ...);
+
+    /* A previous failed USB/FAT operation must not permanently disable this
+     * explicit retry. Reset the sticky I/O/write error before exporting. */
+    fat32_clear_io_error();
+    ai_log_write("[AI-LOG-SAVE] export started\n",
+                 sizeof("[AI-LOG-SAVE] export started\n") - 1);
+    usb_printk("ai log save: entered; taking AI log snapshot\n");
     ai_log_snapshot();
     char *buf = (char *)ai_log_get_buf();
     int len = ai_log_get_size();
-    if (!buf || len <= 0)
+    if (!buf || len <= 0) {
+        usb_printk("ai log save: empty/invalid snapshot buf=%p len=%d\n", buf, len);
         return -1;
+    }
 
     char *snapshot = (char *)kmalloc((size_t)len);
-    if (!snapshot)
+    if (!snapshot) {
+        usb_printk("ai log save: snapshot allocation failed len=%d\n", len);
         return -1;
+    }
     memcpy(snapshot, buf, (size_t)len);
 
+    usb_printk("ai log save: ensuring /usb/AI.log size=%d\n", len);
     int ret = fat32_ensure_file("/usb/AI.log", (uint32_t)len);
-    if (ret == 0)
+    if (ret == 0) {
+        usb_printk("ai log save: ensure complete; writing snapshot\n");
         ret = fat32_overwrite_file("/usb/AI.log", snapshot, (uint32_t)len);
+    } else {
+        usb_printk("ai log save: ensure failed ret=%d\n", ret);
+    }
     kfree(snapshot);
+    ai_log_write(ret == 0 ? "[AI-LOG-SAVE] export complete\n" :
+                            "[AI-LOG-SAVE] export failed\n",
+                 ret == 0 ? sizeof("[AI-LOG-SAVE] export complete\n") - 1 :
+                            sizeof("[AI-LOG-SAVE] export failed\n") - 1);
+    usb_printk("ai log save: %s ret=%d bytes=%d\n",
+               ret == 0 ? "complete" : "failed", ret, len);
     return ret;
 }
 

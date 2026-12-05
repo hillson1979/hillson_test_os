@@ -73,27 +73,43 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw) {
         if (*s->my < 0) *s->my = 0;
         if (*s->mx >= (int)s->fb->width) *s->mx = (int)s->fb->width - 1;
         if (*s->my >= (int)s->fb->height) *s->my = (int)s->fb->height - 1;
-        bool ignored = false;
-        s->desktop->handleMouse(*s->mx, *s->my, (int)ev.pressed, &ignored);
-        if (s->desktop->isDragging()) s->desktop->updateDrag(*s->mx, *s->my);
+        /* Track the cursor only. Routing clicks to the desktop while a
+         * synchronous AI command runs on the focused window would let a
+         * click on the title bar delete that window out from under
+         * executeCommand() (use-after-free, permanent freeze). */
     }
 
-    /* Repaint after mouse events or a changed progress value, but do not
-     * repaint the entire desktop for every small USB read. */
+    /* Repaint after mouse motion or a changed progress value, but do not
+     * repaint for every small USB read. */
     if (!got_input && !force_redraw && s->last_percent == percent) return;
     s->last_percent = percent;
     int width = (int)s->fb->width, height = (int)s->fb->height;
-    for (int top = 0; top < height; top += 16) {
-        int rows = height - top;
+
+    /* Repaint only the focused window region. A full-desktop repaint on
+     * every progress change (every 4K read in a 16K test) rendered all
+     * windows 48 strips deep and froze the screen during the load. */
+    int repX = 0, repY = 0, repW = width, repH = height;
+    QDesktopWindow *fw = s->desktop->focusedWindow();
+    if (fw && fw->isVisible()) {
+        repX = fw->x() - 4; repY = fw->y() - 4;
+        repW = fw->width() + 8; repH = fw->height() + 8;
+        if (repX < 0) { repW += repX; repX = 0; }
+        if (repY < 0) { repH += repY; repY = 0; }
+        if (repX + repW > width) repW = width - repX;
+        if (repY + repH > height) repH = height - repY;
+        if (repW <= 0 || repH <= 0) { repX = 0; repY = 0; repW = width; repH = height; }
+    }
+    for (int top = repY; top < repY + repH; top += 16) {
+        int rows = repY + repH - top;
         if (rows > 16) rows = 16;
         s->painter->setSurfaceOriginY(top);
-        s->painter->setClipRect(0, top, width, rows);
+        s->painter->setClipRect(repX, top, repW, rows);
         s->desktop->render(s->painter);
         s->painter->clearClip();
         for (int row = 0; row < rows; ++row) {
-            uint32_t *dst = s->fb_virt + (top + row) * s->pitch_pixels;
-            const uint32_t *src = s->paint_strip + row * width;
-            for (int col = 0; col < width; ++col)
+            uint32_t *dst = s->fb_virt + (top + row) * s->pitch_pixels + repX;
+            const uint32_t *src = s->paint_strip + row * width + repX;
+            for (int col = 0; col < repW; ++col)
                 if (dst[col] != src[col]) dst[col] = src[col];
         }
     }

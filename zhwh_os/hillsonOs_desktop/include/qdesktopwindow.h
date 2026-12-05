@@ -27,6 +27,7 @@ public:
     ~QDesktopWindow() override;
 
     void setContent(QWidget *content);
+    void setGeometry(int x, int y, int w, int h);
     QWidget *content() const { return m_content; }
     void setTitle(const char *title);
     const char *title() const { return m_title; }

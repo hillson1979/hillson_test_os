@@ -31,7 +31,7 @@ private:
     int m_scrollOffset;
     uint32_t m_loadPercent;
     bool m_loadActive;
-    char m_liveLog[4096];
+    char m_liveLog[16384];
     int m_liveLogLen;
 };
 

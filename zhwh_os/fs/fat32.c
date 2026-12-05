@@ -52,13 +52,22 @@ static const char *fat32_basename(const char *path);
 /** Read a single sector from the FAT32 block device */
 static int fat32_read_sector(fat32_fs_t *fs, uint32_t lba, uint8_t *buf)
 {
+    char trace[64];
+    int trace_len = snprintf(trace, sizeof(trace),
+                             "[AI-FAT32] sector read begin lba=%u\n",
+                             fs->part_lba + lba);
+    if (trace_len > 0) ai_log_write(trace, trace_len);
     long ret = usb_msd_read((struct ata_dev_s *)fs->usb_dev,
                             fs->part_lba + lba, 1, (uintptr_t)buf);
     if (ret < 0) {
+        ai_log_write("[AI-FAT32] sector read failed\n",
+                     sizeof("[AI-FAT32] sector read failed\n") - 1);
         usb_printk("[fat32] sector read failed at lba=%u\n", lba);
         g_fat32_read_failed = 1;
         return -1;
     }
+    ai_log_write("[AI-FAT32] sector read complete\n",
+                 sizeof("[AI-FAT32] sector read complete\n") - 1);
     return 0;
 }
 static int fat32_write_sector(fat32_fs_t *fs, uint32_t lba, const uint8_t *buf)
@@ -553,10 +562,29 @@ static int fat32_find_entry(fat32_fs_t *fs, uint32_t dir_cluster,
     char lfn_buf[256];
     int  lfn_len = 0;
     uint32_t cluster = (dir_cluster == 0) ? fs->root_cluster : dir_cluster;
+    char trace[128];
+    int trace_len = snprintf(trace, sizeof(trace),
+        "[AI-FAT32] lookup start name=%s dir_cluster=%u root=%u\n",
+        name ? name : "(null)", dir_cluster, cluster);
+    if (trace_len > 0) ai_log_write(trace, trace_len);
 
     while (cluster >= 2 && cluster < FAT32_CLUSTER_EOC) {
+        trace_len = snprintf(trace, sizeof(trace),
+            "[AI-FAT32] lookup read dir cluster=%u lba=%u sectors=%u\n",
+            cluster,
+            fs->part_lba + fs->data_start_lba +
+                (cluster - 2) * fs->sec_per_cluster,
+            fs->sec_per_cluster);
+        if (trace_len > 0) ai_log_write(trace, trace_len);
         uint8_t *cl_buf = fat32_read_cluster(fs, cluster);
-        if (!cl_buf) return -2;
+        if (!cl_buf) {
+            ai_log_write("[AI-FAT32] lookup directory cluster read FAILED\n",
+                         sizeof("[AI-FAT32] lookup directory cluster read FAILED\n") - 1);
+            return -2;
+        }
+        trace_len = snprintf(trace, sizeof(trace),
+            "[AI-FAT32] lookup dir cluster=%u read complete\n", cluster);
+        if (trace_len > 0) ai_log_write(trace, trace_len);
 
         int entries_per_cluster = fs->cluster_size / 32;
 
@@ -649,6 +677,10 @@ static int fat32_find_entry(fat32_fs_t *fs, uint32_t dir_cluster,
                                ((uint32_t)ent[30] << 16) |
                                ((uint32_t)ent[31] << 24);
                 *out_is_dir  = (attr & FAT32_ATTR_DIRECTORY) ? 1 : 0;
+                trace_len = snprintf(trace, sizeof(trace),
+                    "[AI-FAT32] lookup FOUND name=%s cluster=%u size=%u dir=%u\n",
+                    name, *out_cluster, *out_size, *out_is_dir);
+                if (trace_len > 0) ai_log_write(trace, trace_len);
                 kfree(cl_buf);
                 return 0;
             }
@@ -657,9 +689,14 @@ static int fat32_find_entry(fat32_fs_t *fs, uint32_t dir_cluster,
         }
 
         kfree(cl_buf);
+        trace_len = snprintf(trace, sizeof(trace),
+            "[AI-FAT32] lookup advance dir cluster=%u via FAT\n", cluster);
+        if (trace_len > 0) ai_log_write(trace, trace_len);
         cluster = fat32_next_cluster(fs, cluster);
     }
 
+    ai_log_write("[AI-FAT32] lookup reached end of directory chain; not found\n",
+                 sizeof("[AI-FAT32] lookup reached end of directory chain; not found\n") - 1);
     return -1;  /* not found */
 }
 
@@ -676,12 +713,18 @@ int fat32_lookup(inode_t *dir, const char *name, struct dentry **result)
     }
 
     usb_printk("[fat32] lookup: '%s' in cluster %u\n", name, fi->first_cluster);
+    ai_log_write("[AI-FAT32] lookup callback entered\n",
+                 sizeof("[AI-FAT32] lookup callback entered\n") - 1);
 
     uint32_t first_cluster, file_size;
     uint8_t is_dir;
 
     int ret = fat32_find_entry(fi->fs, fi->first_cluster, name,
                                &first_cluster, &file_size, &is_dir);
+    ai_log_write(ret == 0 ? "[AI-FAT32] directory entry found\n" :
+                            "[AI-FAT32] directory entry lookup failed\n",
+                 ret == 0 ? sizeof("[AI-FAT32] directory entry found\n") - 1 :
+                            sizeof("[AI-FAT32] directory entry lookup failed\n") - 1);
     if (ret < 0) {
         char message[160];
         const char *prefix = ret == -2
@@ -1092,6 +1135,12 @@ int fat32_read(struct file *file, char *buffer, uint32_t size)
     uint64_t remaining = fi->file_size - file->f_pos;
     uint32_t to_read = (size < remaining) ? size : (uint32_t)remaining;
 
+    char trace[96];
+    int trace_len = snprintf(trace, sizeof(trace),
+        "[AI-FAT32] file read begin pos=%u request=%u actual=%u cluster=%u\n",
+        (uint32_t)file->f_pos, size, to_read, fi->cur_cluster);
+    if (trace_len > 0) ai_log_write(trace, trace_len);
+
     if (to_read == 0)
         return 0;  /* EOF */
 
@@ -1143,13 +1192,22 @@ int fat32_read(struct file *file, char *buffer, uint32_t size)
         uint32_t last_read_sector =
             (offset_in_cluster + chunk - 1) / sector_size;
         uint32_t read_sectors = last_read_sector - first_read_sector + 1;
+        trace_len = snprintf(trace, sizeof(trace),
+            "[AI-FAT32] data read lba=%u sectors=%u cluster=%u offset=%u\n",
+            fs->part_lba + first_sec + first_read_sector,
+            read_sectors, cl, offset_in_cluster);
+        if (trace_len > 0) ai_log_write(trace, trace_len);
         if (usb_msd_read((struct ata_dev_s *)fs->usb_dev,
                          fs->part_lba + first_sec + first_read_sector,
                          (int)read_sectors,
                          (uintptr_t)(cluster_buf + first_read_sector * sector_size)) < 0) {
+            ai_log_write("[AI-FAT32] data USB read failed\n",
+                         sizeof("[AI-FAT32] data USB read failed\n") - 1);
             kfree(cluster_buf);
             return read_total > 0 ? (int)read_total : -1;
         }
+        ai_log_write("[AI-FAT32] data USB read complete\n",
+                     sizeof("[AI-FAT32] data USB read complete\n") - 1);
 
         /* Copy to user buffer */
         memcpy(buffer + read_total, cluster_buf + offset_in_cluster, chunk);
@@ -1162,6 +1220,10 @@ int fat32_read(struct file *file, char *buffer, uint32_t size)
 
     kfree(cluster_buf);
     file->f_pos += read_total;
+    trace_len = snprintf(trace, sizeof(trace),
+        "[AI-FAT32] file read return bytes=%u new_pos=%u\n",
+        read_total, (uint32_t)file->f_pos);
+    if (trace_len > 0) ai_log_write(trace, trace_len);
     return (int)read_total;
 }
 

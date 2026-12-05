@@ -421,8 +421,13 @@ static inode_t *vfs_create_regular_file(const char *filename)
 file_t *filp_open(const char *filename, int flags) {
     if (!filename) return NULL;
     printf("[vfs] filp_open: '%s', flags=%d\n", filename, flags);
+    if (vfs_is_usb_path(filename))
+        vfs_ai_log_path("[AI-VFS] open begin: ", filename);
 
     inode_t *inode = path_lookup(filename);
+    if (vfs_is_usb_path(filename))
+        vfs_ai_log_path(inode ? "[AI-VFS] path lookup complete: " :
+                                "[AI-VFS] path lookup failed: ", filename);
     if (!inode && (flags & O_CREAT))
         inode = vfs_create_regular_file(filename);
     if (!inode) {
@@ -458,6 +463,8 @@ file_t *filp_open(const char *filename, int flags) {
             return NULL;
         }
     }
+    if (vfs_is_usb_path(filename))
+        vfs_ai_log_path("[AI-VFS] filesystem open callback complete: ", filename);
 
     /* ramfs_open initializes f_pos to zero; apply append after that callback. */
     if (flags & O_APPEND) file->f_pos = inode->i_size;
