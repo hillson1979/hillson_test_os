@@ -19,6 +19,15 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
 static char g_aiGatewayIP[16];
 static uint32_t g_aiRequestId;
+static int g_aiLastNetError;
+
+static int ai_wifi_status()
+{
+    int result;
+    __asm__ volatile("int $0x80" : "=a"(result) : "a"(35)
+                     : "memory", "cc");
+    return result;
+}
 
 static int ai_net_bind_udp(int port)
 {
@@ -32,6 +41,15 @@ static int ai_net_poll_rx()
 {
     int result;
     __asm__ volatile("int $0x80" : "=a"(result) : "a"(47)
+                     : "memory", "cc");
+    return result;
+}
+
+static int ai_net_set_device(const char *name)
+{
+    int result;
+    __asm__ volatile("int $0x80" : "=a"(result)
+                     : "a"(46), "b"(name)
                      : "memory", "cc");
     return result;
 }
@@ -90,10 +108,16 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     request[7] = (char)request_id;
     for (int i = 0; i < prompt_len; ++i) request[8 + i] = prompt[i];
 
+    g_aiLastNetError = 0;
+    if (ai_wifi_status() != 8) return -6;
+    if (ai_net_set_device("wlan1") < 0) return -6;
     if (ai_net_bind_udp(AI_GATEWAY_REPLY_PORT) < 0) return -3;
     int sent = ai_net_send_udp(g_aiGatewayIP, AI_GATEWAY_PORT,
                                request, prompt_len + 8);
-    if (sent < 0) return -4;
+    if (sent < 0) {
+        g_aiLastNetError = sent;
+        return -4;
+    }
 
     /* UDP has no connect timeout: pump RX and desktop input for a bounded
      * two minutes, checking the single kernel datagram slot once per second. */
@@ -290,7 +314,7 @@ void QIAssistant::showHelp()
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
     appendLine("  api server IPv4 - set Granite host bridge address");
-    appendLine("  ask TEXT   - ask the Granite model hosted on the LAN");
+    appendLine("  ask TEXT   - ask Granite (requires Wi-Fi connected + DHCP)");
     appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
@@ -493,8 +517,20 @@ void QIAssistant::executeCommand()
                 appendLine("[API] Prompt is empty or exceeds 504 bytes.");
             } else if (rc == -3) {
                 appendLine("[API] Could not bind UDP reply port 45001.");
+            } else if (rc == -6) {
+                appendLine("[API] Wi-Fi is not connected.");
+                appendLine("[API] In the main terminal run: wifi connect <SSID> <password>");
+                appendLine("[API] Then verify: wifi status");
             } else if (rc == -4) {
-                appendLine("[API] UDP send failed; check network/device setup.");
+                append("[API] UDP send failed, kernel error=");
+                appendNumber(g_aiLastNetError);
+                appendLine("");
+                if (g_aiLastNetError == -19)
+                    appendLine("[API] Wi-Fi link/device is unavailable; reconnect first.");
+                else if (g_aiLastNetError == -1)
+                    appendLine("[API] No route or ARP reply. Verify DHCP, subnet, relay IP and host firewall.");
+                else
+                    appendLine("[API] Check wifi status, DHCP address and USB/network log.");
             } else {
                 appendLine("[API] Relay timed out; verify relay IP and service.");
             }

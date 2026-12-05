@@ -1,7 +1,7 @@
 # Granite network bridge
 
 HillsonOS currently exposes UDP networking to user space but no TCP socket or
-TLS client. This small C++ bridge runs on the same LAN host as `llama-server`:
+TLS client. This Python bridge runs on the same LAN host as `llama-server`:
 the remote `llama.cpp` server loads and runs the existing Granite GGUF model,
 while the bridge forwards HillsonOS UDP requests to its local OpenAI-compatible
 HTTP endpoint. No Python runtime or cloud API is involved.
@@ -12,13 +12,17 @@ Start the remote model server (adjust the GGUF path and hardware options):
 llama-server -m /path/to/granite.gguf --host 127.0.0.1 --port 8080 --alias granite
 ```
 
-Build and run the C++ UDP bridge on that same host (requires a C++17 compiler,
-libcurl development headers, and libcurl):
+On the Windows llama.cpp host, run the included bridge in a second PowerShell
+window while `llama-server` is running. It only uses the Python standard
+library:
 
-```sh
-make
-./granite_udp_bridge
+```powershell
+python .\granite_udp_bridge.py
 ```
+
+Allow inbound UDP port 7777 in Windows Firewall for the Private network. The
+llama server should remain on `127.0.0.1:8080`; only the UDP bridge listens on
+the LAN.
 
 Optionally set `GRANITE_API_URL` and `GRANITE_MODEL` if the local server uses a
 different endpoint or model alias. In the HillsonOS AI window, set the bridge
