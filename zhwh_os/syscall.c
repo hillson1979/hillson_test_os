@@ -425,9 +425,10 @@ void syscall_dispatch(struct trapframe *tf) {
             tf->eax = 0;
             break;
         case SYS_YIELD: {
-            extern void usb_periodic_poll_callback(void);
-            usb_periodic_poll_callback();
-
+            /* USB host polling is owned by handle_idle_state() in task.c.
+             * Running it synchronously on every userspace yield makes the
+             * desktop's event loop enter xHCI/WiFi work on its syscall stack;
+             * after a scan, one blocked poll freezes both keyboard and mouse. */
             extern int need_resched;
             need_resched = 1;
             tf->eax = 0;

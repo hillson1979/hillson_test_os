@@ -89,7 +89,11 @@ typedef bool (*activity_callback_t)(struct task_t* task, void* opaque);
 
 #define TASK_IFRAME   OFFSETOF(struct task_t, tf)
 
-#define KSTACK_SIZE (4096 * 2)
+/* User tasks enter the kernel on this stack for syscalls and interrupts.
+ * Wi-Fi scanning can nest the syscall dispatcher, USB bulk transfers and
+ * xHCI wait/completion handling.  Eight KiB is not enough headroom for that
+ * path at -O0, especially while an interrupt frame is also resident. */
+#define KSTACK_SIZE (4096 * 4)
 
 // 信号处理函数类型定义
 typedef void (*sighandler_t)(int);

@@ -514,16 +514,15 @@ task_t* task_load(const char* fullpath, pid_t parent_pid, bool with_ustack)
         // 使用 kmalloc_early 替代伙伴系统来分配任务结构体
         // 理由：kmalloc_early 分配的内存地址固定，不会产生高内存地址的问题
         // 从而避免了 map_highmem_physical 映射失败导致的系统崩溃
-        /* Keep two pages for the task object plus its kernel stack.  USB
-         * polling can nest several control/formatting calls during a user
-         * syscall; one page leaves no room and overwrites adjacent objects. */
-        task_t* newtask =(task_t*)kmalloc_early(PAGE_SIZE * 2);//phys_to_virt(pmm_alloc_page());//
+        /* task_t lives at the low end and the kernel stack grows down from
+         * the high end of the same allocation. */
+        task_t* newtask =(task_t*)kmalloc_early(KSTACK_SIZE);//phys_to_virt(pmm_alloc_page());//
 
         if (!newtask) {
             printf("Out of memory starting new taskess\n");
             return NULL;
         }
-        memset(newtask, 0, PAGE_SIZE * 2);
+        memset(newtask, 0, KSTACK_SIZE);
 
         // 任务结构体放在页首
         // 只在第一次创建用户任务时设置全局 th_u
@@ -535,7 +534,7 @@ task_t* task_load(const char* fullpath, pid_t parent_pid, bool with_ustack)
 
         // 栈放在页尾（从高地址往下长）
         // 注意: kmalloc_early 返回的是内核虚拟地址
-        newtask->kstack = (uint32_t*)((uint8_t*)newtask + PAGE_SIZE * 2);
+        newtask->kstack = (uint32_t*)((uint8_t*)newtask + KSTACK_SIZE);
 
         // ⚠️ kstack 已经指向页末尾（栈顶），所以 esp0 = kstack
         // 在用户态→内核态切换时，CPU会使用这个地址作为内核栈指针
@@ -564,7 +563,9 @@ task_t* task_load(const char* fullpath, pid_t parent_pid, bool with_ustack)
         printf("[init_task] tf=0x%x (kstack - %d)\n",
                (uint32_t)newtask->tf, sizeof(struct trapframe));
         printf("[init_task] sizeof(trapframe)=%d\n", sizeof(struct trapframe));
-        printf("[init_task] Memory layout: [task at page start] [tf at kstack-%d] [kstack at page end]\n",
+        printf("[init_task] kernel stack allocation=%d bytes, usable=%d bytes\n",
+               KSTACK_SIZE, KSTACK_SIZE - (int)sizeof(task_t));
+        printf("[init_task] Memory layout: [task at allocation start] [tf at kstack-%d] [kstack at allocation end]\n",
                sizeof(struct trapframe));
 	newtask->waitpid = 0;
 	newtask->name = "task_";//strdup(fsi->filename);
