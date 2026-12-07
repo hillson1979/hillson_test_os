@@ -109,7 +109,7 @@ static int terminal_gateway_request(const char *prompt, char *reply, int cap) {
     int sent=net_send_udp(g_agentGatewayIP,7777,tx,len+8);
     if (sent < 0) return -4;
     unsigned int start=time_seconds();
-    for (int sec=0;sec<120;sec++) {
+    for (int sec=0;sec<180;sec++) {
         (void)net_poll_rx();
         int n=net_recv_udp(rx,sizeof(rx));
         if (n>=8 && rx[0]=='H' && rx[1]=='A' && rx[2]=='I' && rx[3]=='1' &&
@@ -152,7 +152,7 @@ void QTerminal::runAgentAsk(const char *prompt) {
     char answer[1200], tool[32], result[160], followup[256];
     const char *next=prompt;
     for(int calls=0;calls<=3;calls++) {
-        appendOutput(calls ? "Agent returned data to Granite...\n" : "Agent asking remote Granite...\n");
+        appendOutput(calls ? "[ai agent] Local data returned to Granite...\n" : "[ai agent] Asking remote Granite (timeout 180s)...\n");
         int rc=terminal_gateway_request(next,answer,sizeof(answer));
         if(rc<0) { appendOutput(rc==-6?"Wi-Fi disconnected.\n":rc==-5?"Granite bridge timed out.\n":"Agent UDP request failed.\n"); return; }
         if(!term_agent_call(answer,tool,sizeof(tool))) { appendOutput("Granite: "); appendOutput(answer); appendOutput("\n"); return; }

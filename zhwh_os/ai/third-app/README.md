@@ -20,6 +20,20 @@ library:
 python .\granite_udp_bridge.py
 ```
 
+For the remote Agent/eBPF telemetry file, run a second Windows console and
+allow inbound UDP 7778 on the Windows Private network firewall profile:
+
+```powershell
+python .\remote_log.py --log .\remote_ai.log
+```
+
+The sink listens on UDP 7778 and appends each datagram to `remote_ai.log`.
+`ai agent ebpf` runs the user module's verifier/interpreter self-test, drains
+kernel syscall events, and sends a summary to this file. The same sampling
+runs automatically every 10 minutes while the desktop is active and a bridge
+address has been configured. The kernel module in `zhwh_os/ebpf` queues bounded
+syscall entry events; it does not execute arbitrary bytecode in kernel mode.
+
 Allow inbound UDP port 7777 in Windows Firewall for the Private network. The
 llama server should remain on `127.0.0.1:8080`; only the UDP bridge listens on
 the LAN.

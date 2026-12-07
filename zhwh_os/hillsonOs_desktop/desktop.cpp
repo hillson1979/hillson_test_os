@@ -141,6 +141,7 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw) {
     *s->cursor_visible = true;
     *s->lcx = *s->mx; *s->lcy = *s->my;
 }
+extern "C" void aiassistant_periodic(void);
 
 // Qt keyboard handler — replaces manual scancode parsing
 // Icon click callbacks
@@ -336,6 +337,7 @@ int main(void) {
     // Main event loop
     while (1) {
         yield_cpu();
+        aiassistant_periodic();
 
         desktop.clearDamage();
         bool needRender = false;

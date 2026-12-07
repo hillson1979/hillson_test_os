@@ -48,7 +48,8 @@ QT_OBJS = $(QT_DIR)/cxx_runtime.o \
 
 # Desktop own objects
 AI_AGENT_OBJS = ../ai/agent/build/util.o ../ai/agent/build/memory.o \
-	../ai/agent/build/diagnostics.o ../ai/agent/build/orchestrator.o
+	../ai/agent/build/diagnostics.o ../ai/agent/build/orchestrator.o \
+	../ai/agent/build/ebpf.o
 AI_INFERENCE_OBJS = ../ai/inference/build/desktop/infer.o ../ai/inference/build/desktop/tokenizer.o \
 	../ai/inference/build/desktop/transformer.o ../ai/inference/build/desktop/ggml/gguf.o \
 	../ai/inference/build/desktop/ggml/matmul.o

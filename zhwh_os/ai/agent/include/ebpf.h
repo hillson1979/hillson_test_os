@@ -82,6 +82,9 @@ int ai_ebpf_selftest(void);
 /* Report the VM and kernel-hook integration status. */
 void ai_ebpf_report(void);
 
+/* Drain one kernel syscall event: 1=event, 0=empty, negative=error. */
+int ai_ebpf_read_kernel_event(struct ai_ebpf_event *event);
+
 #ifdef __cplusplus
 }
 #endif

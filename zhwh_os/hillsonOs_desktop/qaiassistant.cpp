@@ -5,6 +5,7 @@
 #include "../ai/agent/include/agent.h"
 #include "../ai/agent/include/orchestrator.h"
 #include "../ai/inference/include/transformer.h"
+#include "../ai/agent/include/ebpf.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
@@ -132,9 +133,9 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     }
 
     /* UDP has no connect timeout: pump RX and desktop input for a bounded
-     * two minutes, checking the single kernel datagram slot once per second. */
+     * three minutes, checking the single kernel datagram slot once per second. */
     uint32_t start = time_seconds();
-    for (int elapsed = 0; elapsed < 120; ++elapsed) {
+    for (int elapsed = 0; elapsed < 180; ++elapsed) {
         ai_net_poll_rx();
         int n = ai_net_recv_udp(packet, AI_GATEWAY_PACKET_MAX);
         if (n >= 8 && packet[0] == 'H' && packet[1] == 'A' &&
@@ -247,6 +248,7 @@ static int orch_diagnostic_agent(const char *, char *out, uint32_t cap)
 static int g_orchestratorReady = 0;
 static uint32_t g_lastOrchTask = 0;
 static QIAssistant *g_aiAssistant = 0;
+static QIAssistant *g_aiWindow = 0;
 
 static void ai_load_progress(uint32_t percent)
 {
@@ -300,9 +302,11 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_loadActive = false;
     m_chatMode = false;
     m_liveLogLen = 0;
+    m_lastEbpfRun = time_seconds();
     m_liveLog[0] = 0;
     m_output[0] = 0;
     m_command[0] = 0;
+    g_aiWindow = this;
     appendLine("HILLSON OS AI ASSISTANT 0.1");
     appendLine("Native desktop panel | i386 user space");
     appendLine("Model file: `ai file load --test SIZE` tests USB; `--all` loads it");
@@ -317,7 +321,70 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     append("> ");
 }
 
-QIAssistant::~QIAssistant() {}
+QIAssistant::~QIAssistant() { if (g_aiWindow == this) g_aiWindow = 0; }
+
+static int ai_append_decimal(char *out, int used, int value, int cap)
+{
+    char digits[12];
+    unsigned int v = (unsigned int)value;
+    int n = 0;
+    do { digits[n++] = (char)('0' + v % 10u); v /= 10u; } while (v && n < (int)sizeof(digits));
+    while (n && used < cap) out[used++] = digits[--n];
+    return used;
+}
+
+void QIAssistant::runEbpfAgent(bool automatic)
+{
+    struct ai_ebpf_event event;
+    char report[1100];
+    int used = 0, count = 0, rc;
+    const char *p = automatic ? "periodic eBPF-Lite; " : "manual eBPF-Lite; ";
+    while (*p && used < (int)sizeof(report) - 1) report[used++] = *p++;
+    ai_ebpf_report();
+    rc = ai_ebpf_selftest();
+    p = rc == 0 ? "selftest=PASS; " : "selftest=FAIL; ";
+    while (*p && used < (int)sizeof(report) - 1) report[used++] = *p++;
+    while (count < 48 && used < (int)sizeof(report) - 24) {
+        rc = ai_ebpf_read_kernel_event(&event);
+        if (rc <= 0) break;
+        if (count) { report[used++] = '|'; report[used++] = ' '; }
+        p = "syscall="; while (*p) report[used++] = *p++;
+        used = ai_append_decimal(report, used, (int)event.arg0, (int)sizeof(report) - 1);
+        ++count;
+    }
+    if (!count) { p = "kernel_events=none"; while (*p && used < (int)sizeof(report) - 1) report[used++] = *p++; }
+    report[used] = 0;
+    if (!automatic) {
+        appendLine("[ai agent] eBPF-Lite verifier/interpreter command executed.");
+        appendLine("[ai agent] Program self-test uses synthetic IRQ/scheduler events.");
+        appendLine("[ai agent] Kernel module supplies a bounded syscall-entry event queue.");
+        appendLine("[ai agent] Kernel does not execute uploaded eBPF bytecode.");
+        append("[ai agent] "); appendLine(report);
+    }
+    if (!g_aiGatewayIP[0]) {
+        if (!automatic) appendLine("[ai agent] Remote log not sent: configure ai agent server first.");
+        return;
+    }
+    rc = ai_net_set_device("wlan1");
+    if (rc >= 0) rc = ai_net_send_udp(g_aiGatewayIP, 7778, report, used);
+    if (!automatic) {
+        if (rc < 0) { append("[ai agent] Remote eBPF log send failed, error="); appendNumber((uint32_t)(-rc)); appendLine(""); }
+        else appendLine("[ai agent] Telemetry sent to remote_log.py at UDP 7778.");
+    }
+}
+
+void QIAssistant::periodicAgent()
+{
+    uint32_t now = time_seconds();
+    if ((uint32_t)(now - m_lastEbpfRun) < 600U) return;
+    m_lastEbpfRun = now;
+    runEbpfAgent(true);
+}
+
+extern "C" void aiassistant_periodic(void)
+{
+    if (g_aiWindow) g_aiWindow->periodicAgent();
+}
 
 void QIAssistant::append(const char *s)
 {
@@ -372,6 +439,7 @@ void QIAssistant::showHelp()
     appendLine("  clear      - clear this window");
     appendLine("  ai agent server IPv4 - set Granite host bridge address");
     appendLine("  ai agent ask TEXT - ask Granite as a local read-only Agent");
+    appendLine("  ai agent ebpf - run the eBPF-Lite safety sample");
     appendLine("  api server IPv4 - alias for ai agent server");
     appendLine("  ask TEXT   - ask Granite and enter ask> conversation mode");
     appendLine("  exit       - leave ask> conversation mode");
@@ -454,7 +522,7 @@ void QIAssistant::askGranite(const char *prompt)
     char continuation[256];
     const char *next_prompt = prompt;
     int tool_calls = 0;
-    appendLine("[API] Asking Granite (remote agents: read-only only)...");
+    appendLine("[ai agent] request sent to Granite; waiting up to 180 seconds...");
     for (int round = 0; round < 4; ++round) {
         desktop_ai_load_pump(0, 1);
         int rc = ai_ask_gateway(next_prompt, answer, sizeof(answer));
@@ -477,7 +545,7 @@ void QIAssistant::askGranite(const char *prompt)
             return;
         }
         if (!ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
-            appendLine("[AI]");
+            appendLine("[ai agent] Granite response received:");
             appendLine(answer);
             return;
         }
@@ -486,7 +554,7 @@ void QIAssistant::askGranite(const char *prompt)
             return;
         }
         ++tool_calls;
-        append("[Agent] Running read-only "); append(agent_name); appendLine("...");
+        append("[ai agent] Granite requested local agent: "); append(agent_name); appendLine("");
         agent_result[0] = 0;
         if (ai_run_remote_agent(agent_name, agent_result, sizeof(agent_result)) != 0) {
             appendLine("[Agent] Tool failed; refusing further tool calls.");
@@ -652,6 +720,13 @@ void QIAssistant::executeCommand()
             g_aiGatewayIP[i] = 0;
             append("[API] Granite Agent bridge set to "); appendLine(g_aiGatewayIP);
         }
+    } else if (text_equal(cmd, "ai agent ebpf")) {
+        m_lastEbpfRun = time_seconds();
+        runEbpfAgent(false);
+    } else if (text_equal(cmd, "ai agent")) {
+        appendLine("[ai agent] Remote Granite plus local read-only Agent.");
+        appendLine("[ai agent] Commands: ai agent server IPv4 | ai agent ask TEXT | ai agent ebpf");
+        appendLine("[ai agent] Kernel syscall events are sampled every 10 minutes.");
     } else if (ai_starts_with(cmd, "ai agent ask ")) {
         const char *prompt = cmd + 13;
         while (*prompt == ' ') ++prompt;

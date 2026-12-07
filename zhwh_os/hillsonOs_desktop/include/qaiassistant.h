@@ -13,6 +13,7 @@ public:
     bool keyPressQt(int qtKey, int unicode, bool shift);
     void reportLoadProgress(uint32_t percent);
     bool refreshLiveLog();
+    void periodicAgent();
     void beginLoadProgress();
     void endLoadProgress(bool success);
 private:
@@ -25,6 +26,7 @@ private:
     void runDiagnostics();
     void showMemory();
     void askGranite(const char *prompt);
+    void runEbpfAgent(bool automatic);
     char m_output[8192];
     int m_outputLen;
     char m_command[192];
@@ -39,6 +41,7 @@ private:
     bool m_chatMode;
     char m_liveLog[16384];
     int m_liveLogLen;
+    uint32_t m_lastEbpfRun;
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,

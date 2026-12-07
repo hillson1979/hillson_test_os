@@ -114,7 +114,7 @@ def main() -> None:
         "--api-url", default="http://127.0.0.1:8080/v1/chat/completions"
     )
     parser.add_argument("--model", default="granite")
-    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument(
         "--history-messages",
         type=int,

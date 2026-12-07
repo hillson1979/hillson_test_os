@@ -20,6 +20,7 @@
 #include "mm/user_vm.h"
 #include <kernel/rtl8188eu_wifi.h>
 #include <kernel/aic8800dc_wifi.h>
+#include "ebpf/ebpf_kernel.h"
 
 static uint32_t graph_trace_clock(void)
 {
@@ -37,6 +38,7 @@ static uint32_t graph_trace_clock(void)
 #define SYS_AI_LOG_SAVE 92
 #define SYS_AI_LOG_READ 94
 #define SYS_NET_IFINFO 95
+#define SYS_EBPF_READ_EVENT 96
 #define SYS_REBOOT 93
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
 #define SYS_GRAPH_PRESENT 88
@@ -366,11 +368,34 @@ void syscall_dispatch(struct trapframe *tf) {
     uint32_t arg2 = tf->ecx;
     uint32_t arg3 = tf->edx;
 
+    /* Capture bounded syscall-entry telemetry for the kernel eBPF queue. */
+    if (num != SYS_EBPF_READ_EVENT) {
+        struct hillson_ebpf_event event;
+        event.type = 4; /* AI_EBPF_EVENT_SYSCALL_ENTER */
+        event.cpu = 0;
+        event.pid = current ? (uint32_t)current->pid : 0;
+        event.arg0 = num;
+        event.arg1 = 0;
+        (void)hillson_ebpf_emit(&event);
+    }
+
     switch (num) {
         case SYS_GET_TIME: {
             struct rtcdate now;
             cmostime(&now);
             tf->eax = now.hour * 3600u + now.minute * 60u + now.second;
+            break;
+        }
+        case SYS_EBPF_READ_EVENT: {
+            struct hillson_ebpf_event event;
+            if (hillson_ebpf_read(&event) != 0) {
+                tf->eax = 0;
+                break;
+            }
+            if (copy_to_user((void *)arg1, &event, sizeof(event)) != 0)
+                tf->eax = -1;
+            else
+                tf->eax = 1;
             break;
         }
         case SYS_PRINTF: {

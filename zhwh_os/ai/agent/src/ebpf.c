@@ -1,6 +1,7 @@
 #include "ebpf.h"
 #include "../../user/libuser.h"
 
+
 static int is_conditional_jump(uint8_t opcode)
 {
     return opcode == AI_EBPF_OP_JEQ_IMM
@@ -228,8 +229,20 @@ void ai_ebpf_report(void)
     printf("[OK] Forward-only branches; instruction limit=%u\n",
            (unsigned int)AI_EBPF_MAX_INSNS);
     printf("[OK] Event ABI: sched, IRQ enter/exit, syscall enter/exit\n");
-    printf("[NOT CONNECTED] Kernel probe registration and event transport\n");
+    printf("[OK] Kernel syscall-entry event queue available to the Agent\n");
+    printf("[NOT CONNECTED] eBPF bytecode execution inside kernel hooks\n");
     printf("[NOT IMPLEMENTED] Maps, ring buffer, helper calls, JIT compiler\n");
     printf("[SAFETY] No arbitrary memory access, pointers, or backward loops\n");
     printf("[SCOPE] User-space VM prototype; not yet a kernel eBPF runtime\n");
+}
+
+int ai_ebpf_read_kernel_event(struct ai_ebpf_event *event)
+{
+    int result;
+    if (!event) return AI_EBPF_ERR_ARGUMENT;
+    __asm__ volatile("int $0x80"
+                     : "=a"(result)
+                     : "a"(96), "b"(event)
+                     : "memory", "cc");
+    return result;
 }
