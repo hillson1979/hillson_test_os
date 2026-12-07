@@ -1102,7 +1102,9 @@ void QTerminal::paintEvent(QPainter *painter) {
     int maxOffset = totalLines > maxLines ? totalLines - maxLines : 0;
     if (m_scrollOffset == maxOffset && ly < y + m_h - 2) {
         int prompt_col = col >= 2 ? col - 2 : 0;
-        int inputY = ly - 10;
+        /* ly is the baseline of the unterminated prompt line because the
+         * renderer advances only after seeing a newline. */
+        int inputY = ly;
         int visible = m_cmdLen;
         if (visible > 118 - prompt_col) visible = 118 - prompt_col;
         for (int i = 0; i < visible; ++i) {
