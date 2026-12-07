@@ -1100,11 +1100,13 @@ void QTerminal::paintEvent(QPainter *painter) {
     /* Keep a static insertion caret visible at the input position. */
     int totalLines = termLineCount(m_buf);
     int maxOffset = totalLines > maxLines ? totalLines - maxLines : 0;
-    if (m_scrollOffset == maxOffset && ly < y + m_h - 2) {
+    if (m_scrollOffset == maxOffset) {
         int prompt_col = col >= 2 ? col - 2 : 0;
         /* ly is the baseline of the unterminated prompt line because the
          * renderer advances only after seeing a newline. */
-        int inputY = ly;
+        /* Keep the editable prompt anchored to the terminal's last row.  The
+         * output loop may stop before that row when the buffer is full. */
+        int inputY = y + m_h - 14;
         int visible = m_cmdLen;
         if (visible > 118 - prompt_col) visible = 118 - prompt_col;
         for (int i = 0; i < visible; ++i) {
