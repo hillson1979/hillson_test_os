@@ -77,6 +77,15 @@ int ai_orch_register_agent(
     ai_orch_agent_fn handler
 );
 
+/* Execute one registered agent synchronously. The caller still applies any
+ * remote-tool allowlist before dispatching untrusted model requests. */
+int ai_orch_run_agent(
+    const char *name,
+    const char *input,
+    char *output,
+    uint32_t output_capacity
+);
+
 int ai_orch_submit_plan(
     const char *task_name,
     const struct ai_orch_step *steps,

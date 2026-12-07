@@ -13,6 +13,7 @@
 
 extern "C" {
 #include "libuser_minimal.h"
+#include "../ai/agent/include/agent.h"
 int lsdisk(const char *path, char *buf, int max);
 int lspci(void);
 int net_ifconfig(void);
@@ -24,20 +25,144 @@ int net_ifup(const char *dev);
 int net_arp(const char *dev, int scan);
 int net_dump_regs(const char *dev);
 int net_send_udp(const char *ip, int port, const char *data, int len);
+int net_bind_udp(int port);
+int net_recv_udp(char *buf, int len);
+int net_poll_rx(void);
 int wifi_scan(void);
 int wifi_connect(const char *ssid, const char *password);
 int wifi_disconnect(void);
 int execv(const char *path, char *const argv[]);
 int spawn(const char *path, const char *arg);
 void yield(void);
+unsigned int time_seconds(void);
 int open(const char *path, int flags);
 int close(int fd);
 int read(int fd, char *buf, int len);
 void exit(int code);
 }
+extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
 #define TERM_BUF_MAX 131072
 static QDesktop *g_terminalDesktop;
+static char g_agentGatewayIP[16];
+static unsigned int g_agentRequestId;
+
+static void decstr(int v, char *out);
+
+static bool term_equal(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b && *a == *b) { ++a; ++b; }
+    return *a == 0 && *b == 0;
+}
+
+static bool term_valid_ipv4(const char *ip) {
+    int octets = 0;
+    while (ip && *ip) {
+        int value = 0, digits = 0;
+        while (*ip >= '0' && *ip <= '9') {
+            value = value * 10 + (*ip++ - '0');
+            if (value > 255) return false;
+            ++digits;
+        }
+        if (!digits) return false;
+        ++octets;
+        if (*ip == '.') ++ip;
+        else return *ip == 0 && octets == 4;
+    }
+    return false;
+}
+
+static bool term_agent_call(const char *text, char *name, int cap) {
+    const char *marker = "[[CALL:";
+    while (*text) {
+        int i = 0;
+        while (marker[i] && text[i] == marker[i]) ++i;
+        if (!marker[i]) {
+            text += i;
+            const char *start = text;
+            while (*text && *text != ']' && *text != ' ' && *text != '\n') ++text;
+            int n = (int)(text - start);
+            if (*text == ']' && text[1] == ']' && n > 0 && n < cap) {
+                for (int j = 0; j < n; ++j) name[j] = start[j];
+                name[n] = 0;
+                return term_equal(name, "system_status") || term_equal(name, "memory_check");
+            }
+        } else ++text;
+    }
+    return false;
+}
+
+static int terminal_gateway_request(const char *prompt, char *reply, int cap) {
+    char tx[512], rx[1400];
+    int len = 0;
+    while (prompt[len] && len < 504) ++len;
+    if (!len || prompt[len]) return -2;
+    tx[0]='H'; tx[1]='A'; tx[2]='I'; tx[3]='1';
+    unsigned int id = ++g_agentRequestId;
+    tx[4]=(char)(id>>24); tx[5]=(char)(id>>16); tx[6]=(char)(id>>8); tx[7]=(char)id;
+    for (int i=0;i<len;i++) tx[8+i]=prompt[i];
+    int wifi;
+    __asm__ volatile("int $0x80":"=a"(wifi):"a"(35):"memory","cc");
+    if (wifi != 8) return -6;
+    if (net_set_device("wlan1") < 0 || net_bind_udp(45001) < 0) return -3;
+    for (int i=0;i<8;i++) if (net_recv_udp(rx,sizeof(rx)) < 0) break;
+    int sent=net_send_udp(g_agentGatewayIP,7777,tx,len+8);
+    if (sent < 0) return -4;
+    unsigned int start=time_seconds();
+    for (int sec=0;sec<120;sec++) {
+        (void)net_poll_rx();
+        int n=net_recv_udp(rx,sizeof(rx));
+        if (n>=8 && rx[0]=='H' && rx[1]=='A' && rx[2]=='I' && rx[3]=='1' &&
+            rx[4]==tx[4] && rx[5]==tx[5] && rx[6]==tx[6] && rx[7]==tx[7]) {
+            int out=n-8; if(out>=cap) out=cap-1;
+            for(int i=0;i<out;i++) reply[i]=rx[8+i];
+            reply[out]=0; return out;
+        }
+        unsigned int now=time_seconds();
+        desktop_ai_load_pump(0, sec == 0);
+        while ((unsigned int)(now-start) < (unsigned int)(sec+1)) {
+            desktop_ai_load_pump(0, 0);
+            now=time_seconds();
+        }
+    }
+    return -5;
+}
+
+static int terminal_run_readonly_agent(const char *name, char *out, int cap) {
+    struct ai_mem_stats st;
+    if (ai_get_mem_stats(&st) != 0) return -1;
+    if (term_equal(name,"system_status")) {
+        char a[16],b[16],c[16]; decstr((int)st.total_pages,a); decstr((int)st.free_pages,b); decstr((int)st.used_pages,c);
+        int n=0; const char *p="Memory pages total="; while(*p && n<cap-1)out[n++]=*p++;
+        p=a; while(*p&&n<cap-1)out[n++]=*p++; p=" free="; while(*p&&n<cap-1)out[n++]=*p++;
+        p=b; while(*p&&n<cap-1)out[n++]=*p++; p=" used="; while(*p&&n<cap-1)out[n++]=*p++;
+        p=c; while(*p&&n<cap-1)out[n++]=*p++; out[n]=0; return 0;
+    }
+    if (term_equal(name,"memory_check")) {
+        const char *p=(st.total_pages && st.free_pages*10u>=st.total_pages) ?
+            "Diagnostic passed: free memory threshold OK" : "Diagnostic warning: low or unavailable memory";
+        int n=0; while(*p && n<cap-1)out[n++]=*p++; out[n]=0;
+        return st.total_pages && st.free_pages*10u>=st.total_pages ? 0 : 1;
+    }
+    return -1;
+}
+
+void QTerminal::runAgentAsk(const char *prompt) {
+    if (!g_agentGatewayIP[0]) { appendOutput("Agent bridge not set. Use: ai agent server <IPv4>\n"); return; }
+    char answer[1200], tool[32], result[160], followup[256];
+    const char *next=prompt;
+    for(int calls=0;calls<=3;calls++) {
+        appendOutput(calls ? "Agent returned data to Granite...\n" : "Agent asking remote Granite...\n");
+        int rc=terminal_gateway_request(next,answer,sizeof(answer));
+        if(rc<0) { appendOutput(rc==-6?"Wi-Fi disconnected.\n":rc==-5?"Granite bridge timed out.\n":"Agent UDP request failed.\n"); return; }
+        if(!term_agent_call(answer,tool,sizeof(tool))) { appendOutput("Granite: "); appendOutput(answer); appendOutput("\n"); return; }
+        if(calls==3) { appendOutput("Agent tool-call limit reached.\n"); return; }
+        appendOutput("Running read-only local agent: "); appendOutput(tool); appendOutput("\n");
+        if(terminal_run_readonly_agent(tool,result,sizeof(result))!=0) { appendOutput("Local agent failed.\n"); return; }
+        const char *p="Agent result: "; int n=0; while(*p&&n<(int)sizeof(followup)-1)followup[n++]=*p++;
+        p=result; while(*p&&n<(int)sizeof(followup)-1)followup[n++]=*p++; followup[n]=0; next=followup;
+    }
+}
 
 // PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
 static char sc2a(int sc, bool sh) {
@@ -230,6 +355,8 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  usb log display on|off - control USB log desktop output\n");
         appendOutput("  usb log save  - save USB driver log to /usb/USB.log\n");
         appendOutput("  ai start      - open the AI assistant window\n");
+        appendOutput("  ai agent server <IPv4> - set remote Granite bridge\n");
+        appendOutput("  ai agent ask <question> - run remote-backed local Agent\n");
         appendOutput("  ai log save   - save AI runtime log to /usb/AI.log\n");
         appendOutput("  usb status    - show asynchronous USB state\n");
         appendOutput("  ifconfig | net.if - show network interfaces\n");
@@ -497,6 +624,28 @@ void QTerminal::runBuiltin(const char *cmd) {
             return;
         }
         appendOutput("Usage: usb init | usb status | usb log | usb log save\n");
+        return;
+    }
+    if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' && cmd[3]=='a' &&
+        cmd[4]=='g' && cmd[5]=='e' && cmd[6]=='n' && cmd[7]=='t' &&
+        cmd[8]==' ' ) {
+        const char *arg=cmd+9; while(*arg==' ') ++arg;
+        if (arg[0]=='s' && arg[1]=='e' && arg[2]=='r' && arg[3]=='v' &&
+            arg[4]=='e' && arg[5]=='r' && arg[6]==' ') {
+            const char *ip=arg+7; while(*ip==' ') ++ip;
+            if (!term_valid_ipv4(ip)) appendOutput("Usage: ai agent server <bridge IPv4>\n");
+            else {
+                int i=0; while(ip[i] && i<(int)sizeof(g_agentGatewayIP)-1) { g_agentGatewayIP[i]=ip[i]; ++i; }
+                g_agentGatewayIP[i]=0;
+                appendOutput("AI Agent bridge set to "); appendOutput(g_agentGatewayIP); appendOutput("\n");
+            }
+        } else if (arg[0]=='a' && arg[1]=='s' && arg[2]=='k' && arg[3]==' ') {
+            const char *prompt=arg+4; while(*prompt==' ') ++prompt;
+            if (!*prompt) appendOutput("Usage: ai agent ask <question>\n");
+            else runAgentAsk(prompt);
+        } else {
+            appendOutput("Usage: ai agent server <bridge IPv4> | ai agent ask <question>\n");
+        }
         return;
     }
     if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' && cmd[3]=='l' &&

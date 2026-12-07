@@ -20,6 +20,9 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 static char g_aiGatewayIP[16];
 static uint32_t g_aiRequestId;
 static int g_aiLastNetError;
+static int text_equal(const char *a, const char *b);
+static int orch_status_agent(const char *input, char *out, uint32_t cap);
+static int orch_diagnostic_agent(const char *input, char *out, uint32_t cap);
 
 static int ai_wifi_status()
 {
@@ -148,6 +151,40 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     return -5;
 }
 
+/* Remote Granite may request only these registered, read-only local agents.
+ * Never interpret model output as a shell command or arbitrary syscall. */
+static int ai_run_remote_agent(const char *name, char *result, uint32_t cap)
+{
+    if (!text_equal(name, "system_status") &&
+        !text_equal(name, "memory_check")) return -1;
+    return ai_orch_run_agent(name, "", result, cap);
+}
+
+static int ai_find_agent_call(const char *text, char *name, uint32_t cap)
+{
+    static const char marker[] = "[[CALL:";
+    const char *p = text;
+    while (*p) {
+        uint32_t i = 0;
+        while (marker[i] && p[i] == marker[i]) ++i;
+        if (!marker[i]) {
+            p += i;
+            const char *start = p;
+            while (*p && *p != ']' && *p != ':' && *p != ' ' && *p != '\n') ++p;
+            uint32_t n = (uint32_t)(p - start);
+            if (*p == ']' && p[1] == ']' && n > 0 && n < cap) {
+                for (uint32_t j = 0; j < n; ++j) name[j] = start[j];
+                name[n] = 0;
+                if (text_equal(name, "system_status") ||
+                    text_equal(name, "memory_check")) return 1;
+            }
+        } else {
+            ++p;
+        }
+    }
+    return 0;
+}
+
 static int read_ai_log(char *buffer, uint32_t capacity)
 {
     int result;
@@ -172,15 +209,21 @@ static int orch_status_agent(const char *, char *out, uint32_t cap)
 {
     struct ai_mem_stats st;
     if (!out || cap < 2 || ai_get_mem_stats(&st) != 0) return -1;
-    const char *prefix = "Memory status OK: total=";
+    const char *prefix = "Memory pages total=";
     uint32_t n = 0;
     while (*prefix && n + 1 < cap) out[n++] = *prefix++;
-    char rev[12]; int k = 0;
-    uint32_t v = st.total_pages;
-    do { rev[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 11);
-    while (k && n + 1 < cap) out[n++] = rev[--k];
-    if (n + 1 < cap) out[n++] = ' ';
-    if (n + 1 < cap) out[n++] = 'p';
+    const uint32_t values[] = { st.total_pages, st.free_pages, st.used_pages };
+    const char *labels[] = { " free=", " used=", "" };
+    for (uint32_t item = 0; item < 3 && n + 1 < cap; ++item) {
+        char rev[12]; int k = 0;
+        uint32_t v = values[item];
+        do { rev[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 11);
+        while (k && n + 1 < cap) out[n++] = rev[--k];
+        if (item < 2) {
+            const char *label = labels[item];
+            while (*label && n + 1 < cap) out[n++] = *label++;
+        }
+    }
     out[n] = 0;
     return 0;
 }
@@ -323,6 +366,7 @@ void QIAssistant::showHelp()
     appendLine("  api server IPv4 - set Granite host bridge address");
     appendLine("  ask TEXT   - ask Granite and enter ask> conversation mode");
     appendLine("  exit       - leave ask> conversation mode");
+    appendLine("  Granite may call read-only system_status/memory_check agents");
     appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
@@ -396,26 +440,52 @@ void QIAssistant::askGranite(const char *prompt)
         return;
     }
     char answer[1200];
-    appendLine("[API] Sending prompt to Granite host (120s timeout)...");
-    desktop_ai_load_pump(0, 1);
-    int rc = ai_ask_gateway(prompt, answer, sizeof(answer));
-    if (rc >= 0) {
-        appendLine("[AI]");
-        appendLine(answer);
-    } else if (rc == -2) {
-        appendLine("[API] Prompt is empty or exceeds 504 bytes.");
-    } else if (rc == -3) {
-        appendLine("[API] Could not bind UDP reply port 45001.");
-    } else if (rc == -6) {
-        appendLine("[API] Wi-Fi is not connected. Run wifi connect, then wifi status.");
-    } else if (rc == -4) {
-        append("[API] UDP send failed, kernel error=");
-        if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
-        else appendNumber((uint32_t)g_aiLastNetError);
-        appendLine("");
-    } else {
-        appendLine("[API] Relay timed out; verify relay IP and service.");
+    char agent_name[32];
+    char agent_result[AI_ORCH_RESULT_MAX];
+    char continuation[256];
+    const char *next_prompt = prompt;
+    int tool_calls = 0;
+    appendLine("[API] Asking Granite (remote agents: read-only only)...");
+    for (int round = 0; round < 4; ++round) {
+        desktop_ai_load_pump(0, 1);
+        int rc = ai_ask_gateway(next_prompt, answer, sizeof(answer));
+        if (rc < 0) {
+            if (round == 0 && rc == -2) appendLine("[API] Prompt is empty or exceeds 504 bytes.");
+            else if (rc == -3) appendLine("[API] Could not bind UDP reply port 45001.");
+            else if (rc == -6) appendLine("[API] Wi-Fi is not connected. Run wifi connect, then wifi status.");
+            else if (rc == -4) {
+                append("[API] UDP send failed, kernel error=");
+                if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
+                else appendNumber((uint32_t)g_aiLastNetError);
+                appendLine("");
+            } else appendLine("[API] Relay timed out; verify relay IP and service.");
+            return;
+        }
+        if (!ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
+            appendLine("[AI]");
+            appendLine(answer);
+            return;
+        }
+        if (tool_calls >= 3) {
+            appendLine("[Agent] Tool-call limit reached; no additional action was run.");
+            return;
+        }
+        ++tool_calls;
+        append("[Agent] Running read-only "); append(agent_name); appendLine("...");
+        agent_result[0] = 0;
+        if (ai_run_remote_agent(agent_name, agent_result, sizeof(agent_result)) != 0) {
+            appendLine("[Agent] Tool failed; refusing further tool calls.");
+            return;
+        }
+        const char *prefix = "Agent result: ";
+        int n = 0;
+        while (*prefix && n < (int)sizeof(continuation) - 1) continuation[n++] = *prefix++;
+        for (int i = 0; agent_result[i] && n < (int)sizeof(continuation) - 1; ++i)
+            continuation[n++] = agent_result[i];
+        continuation[n] = 0;
+        next_prompt = continuation;
     }
+    appendLine("[Agent] Reached the maximum of 3 tool calls for one turn.");
 }
 
 void QIAssistant::executeCommand()
@@ -557,39 +627,7 @@ void QIAssistant::executeCommand()
             appendLine("[API] Set relay first: api server <relay IPv4>");
         } else {
             m_chatMode = true;
-            char answer[1200];
-            appendLine("[API] Sending prompt to Granite host (120s timeout)...");
-            desktop_ai_load_pump(0, 1);
-            int rc = ai_ask_gateway(cmd + 4, answer, sizeof(answer));
-            if (rc >= 0) {
-                appendLine("[AI]");
-                appendLine(answer);
-            } else if (rc == -2) {
-                appendLine("[API] Prompt is empty or exceeds 504 bytes.");
-            } else if (rc == -3) {
-                appendLine("[API] Could not bind UDP reply port 45001.");
-            } else if (rc == -6) {
-                appendLine("[API] Wi-Fi is not connected.");
-                appendLine("[API] In the main terminal run: wifi connect <SSID> <password>");
-                appendLine("[API] Then verify: wifi status");
-            } else if (rc == -4) {
-                append("[API] UDP send failed, kernel error=");
-                if (g_aiLastNetError < 0) {
-                    append("-");
-                    appendNumber((uint32_t)(-g_aiLastNetError));
-                } else {
-                    appendNumber((uint32_t)g_aiLastNetError);
-                }
-                appendLine("");
-                if (g_aiLastNetError == -19)
-                    appendLine("[API] Wi-Fi link/device is unavailable; reconnect first.");
-                else if (g_aiLastNetError == -1)
-                    appendLine("[API] No route or ARP reply. Verify DHCP, subnet, relay IP and host firewall.");
-                else
-                    appendLine("[API] Check wifi status, DHCP address and USB/network log.");
-            } else {
-                appendLine("[API] Relay timed out; verify relay IP and service.");
-            }
+            askGranite(cmd + 4);
         }
     } else if (*cmd) appendLine("Unknown command. Type help.");
 

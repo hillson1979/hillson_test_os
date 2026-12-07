@@ -44,6 +44,7 @@ private:
     int   m_usbLogOffset;
 
     void showUsbLogPage();
+    void runAgentAsk(const char *prompt);
 };
 
 #endif // QTERMINAL_H

@@ -160,6 +160,30 @@ int ai_orch_register_agent(
     return AI_ORCH_ERR_FULL;
 }
 
+int ai_orch_run_agent(
+    const char *name,
+    const char *input,
+    char *output,
+    uint32_t output_capacity
+)
+{
+    struct agent_slot *agent;
+    int result;
+
+    if (name == 0 || output == 0 || output_capacity == 0) {
+        return AI_ORCH_ERR_INVALID;
+    }
+    agent = agent_find(name);
+    if (agent == 0 || agent->handler == 0) {
+        return AI_ORCH_ERR_NO_AGENT;
+    }
+    output[0] = '\0';
+    result = agent->handler(input != 0 ? input : "", output,
+                            output_capacity);
+    output[output_capacity - 1] = '\0';
+    return result;
+}
+
 int ai_orch_submit_plan(
     const char *task_name,
     const struct ai_orch_step *steps,

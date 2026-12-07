@@ -33,6 +33,20 @@ api server 192.168.1.20
 ask Summarize the Granite model's purpose.
 ```
 
+From the desktop terminal, the remote-backed Agent is available directly:
+
+```text
+ai agent server 192.168.1.20
+ai agent ask Read this machine's current total, free, and used memory pages.
+```
+
+In the AI window, `ask TEXT` enters `ask>` conversation mode until `exit`.
+For live OS facts, Granite can request the allowlisted `system_status` and
+`memory_check` agents. Hillson OS executes those read-only C callbacks and
+sends their result back through the same UDP conversation so Granite can
+explain it. Arbitrary shell commands, file writes, and raw syscalls are not
+exposed to the model.
+
 The bridge listens on UDP port 7777 and sends replies to the OS's UDP port
 45001. The compact protocol is `HAI1`, a four-byte request ID, then UTF-8
 prompt bytes; replies echo the eight-byte header followed by a UTF-8 answer.
