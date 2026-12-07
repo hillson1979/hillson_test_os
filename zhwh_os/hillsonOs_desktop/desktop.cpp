@@ -436,7 +436,7 @@ int main(void) {
             }
 
             // Arrow keys — move cursor (unless terminal focused)
-            if (!isTerm) {
+            if (!isTextInput) {
                 int arrowStep = 40;
                 bool cursorMoved = false;
                 if (qtKey == Qt::Key_Left)  { mx -= arrowStep; cursorMoved = true; }

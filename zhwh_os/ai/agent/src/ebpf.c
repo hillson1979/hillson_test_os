@@ -218,7 +218,7 @@ int ai_ebpf_selftest(void)
     }
 
     printf("[eBPF-Lite] PASS: verifier, interpreter, event filter\n");
-    printf("[eBPF-Lite] synthetic events only; no kernel probe is attached\n");
+    printf("[eBPF-Lite] VM filter validation uses synthetic IRQ/scheduler test events\n");
     return 0;
 }
 

@@ -12,6 +12,8 @@ The user Agent command is:
 ai agent ebpf
 ```
 
-It runs the user-space verifier/interpreter self-test. Kernel event transport
-can be connected to this directory when the scheduler and syscall hooks are
-enabled.
+It runs the user-space verifier/interpreter self-test on synthetic events,
+then drains actual bounded syscall-entry samples collected by the kernel
+module. The synthetic self-test is test data; the separately listed kernel
+events are real syscall entries. The kernel still does not verify or execute
+uploaded eBPF bytecode.

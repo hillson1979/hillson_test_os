@@ -762,7 +762,15 @@ bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)
             --m_commandLen;
             --m_commandCursor;
             m_command[m_commandLen] = 0;
-            if (m_outputLen > 0) { --m_outputLen; m_output[m_outputLen] = 0; }
+        }
+        return true;
+    }
+    if (qtKey == Qt::Key_Delete) {
+        if (m_commandCursor < m_commandLen) {
+            for (int i = m_commandCursor; i < m_commandLen - 1; ++i)
+                m_command[i] = m_command[i + 1];
+            --m_commandLen;
+            m_command[m_commandLen] = 0;
         }
         return true;
     }
@@ -937,7 +945,13 @@ void QIAssistant::paintEvent(QPainter *painter)
     painter->setColor(0x00FFFFFF);
     painter->setColor(0x0000FF80);
     painter->drawText(x + 8, y + m_h - 14, ">");
-    painter->drawText(x + 20, y + m_h - 14, m_command);
+    /* Draw both sides explicitly so inserted characters and the caret share
+     * the same character-cell position. */
+    int commandVisible = m_commandLen < 80 ? m_commandLen : 80;
+    for (int i = 0; i < commandVisible; ++i) {
+        char ch[2] = {m_command[i], 0};
+        painter->drawText(x + 20 + i * 8, y + m_h - 14, ch);
+    }
     int caret_col = m_commandCursor < 80 ? m_commandCursor : 80;
     painter->fillRect(x + 20 + caret_col * 8, y + m_h - 15, 2, 10);
 }
