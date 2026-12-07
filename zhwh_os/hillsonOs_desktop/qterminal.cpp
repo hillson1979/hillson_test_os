@@ -221,7 +221,7 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_bufMax = TERM_BUF_MAX;
     m_buf = new char[m_bufMax];
     m_buf[0] = 0; m_bufLen = 0;
-    m_cmdLen = 0; m_cmdBuf[0] = 0;
+    m_cmdLen = 0; m_cmdCursor = 0; m_cmdBuf[0] = 0;
     m_scrollOffset = 0;
     m_histCount = 0; m_histIdx = -1;
     m_usbLogPaging = false;
@@ -302,7 +302,7 @@ void QTerminal::executeCommand(const char *cmd) {
     // so we just add a newline (no re-echo of cmd).
     appendOutput("\n");
     runBuiltin(cmd);
-    m_cmdLen = 0; m_cmdBuf[0] = 0;
+    m_cmdLen = 0; m_cmdCursor = 0; m_cmdBuf[0] = 0;
     appendPrompt();
 }
 
@@ -1049,16 +1049,24 @@ bool QTerminal::keyPress(int sc, bool sh) {
     if (raw == 0x50 && (sc & 0xE000)) {
         return keyPressQt(Qt::Key_Down, 0, false);
     }
+    if (raw == 0x4B && (sc & 0xE000)) return keyPressQt(Qt::Key_Left, 0, false);
+    if (raw == 0x4D && (sc & 0xE000)) return keyPressQt(Qt::Key_Right, 0, false);
     // Backspace
     if (raw == 0x0E || raw == 0x66) {
-        if (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        if (m_cmdCursor > 0) {
+            for (int i = m_cmdCursor - 1; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
+            --m_cmdLen; --m_cmdCursor; m_cmdBuf[m_cmdLen] = 0;
+            if (m_bufLen > 0) { --m_bufLen; m_buf[m_bufLen] = 0; }
+        }
         return true;
     }
     // Printable characters
     char ch = sc2a(raw, sh);
     if (ch >= 32 && ch <= 126) {
         if (m_cmdLen < 250) {
-            m_cmdBuf[m_cmdLen++] = ch;
+            for (int i = m_cmdLen; i > m_cmdCursor; --i) m_cmdBuf[i] = m_cmdBuf[i - 1];
+            m_cmdBuf[m_cmdCursor++] = ch;
+            ++m_cmdLen;
             // appendOutput expects a null-terminated string â€?wrap ch in a proper buffer
             char tmp[2] = {ch, 0};
             appendOutput(tmp);
@@ -1095,7 +1103,9 @@ void QTerminal::paintEvent(QPainter *painter) {
     int totalLines = termLineCount(m_buf);
     int maxOffset = totalLines > maxLines ? totalLines - maxLines : 0;
     if (m_scrollOffset == maxOffset && ly < y + m_h - 2) {
-        int caretCol = col < 120 ? col : 119;
+        int prompt_col = col >= m_cmdLen ? col - m_cmdLen : 0;
+        int caretCol = prompt_col + m_cmdCursor;
+        if (caretCol > 119) caretCol = 119;
         painter->fillRect(x + 4 + caretCol * 8, ly, 2, 9);
     }
 }
@@ -1136,9 +1146,11 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         else m_histIdx = m_histCount - 1;  /* wrap */
         /* Clear current line and show history */
         while (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        m_cmdCursor = 0;
         int slot = m_histIdx % 20;
         const char *h = m_history[slot];
         while (*h && m_cmdLen < 250) { m_cmdBuf[m_cmdLen++] = *h; char t[2]={*h,0}; appendOutput(t); h++; }
+        m_cmdCursor = m_cmdLen;
         return true;
     }
     // Down arrow â€?newer history
@@ -1148,24 +1160,35 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         if (m_histIdx >= m_histCount) { m_histIdx = -1; }
         /* Clear and show */
         while (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        m_cmdCursor = 0;
         if (m_histIdx >= 0) {
             int slot = m_histIdx % 20;
             const char *h = m_history[slot];
             while (*h && m_cmdLen < 250) { m_cmdBuf[m_cmdLen++] = *h; char t[2]={*h,0}; appendOutput(t); h++; }
+            m_cmdCursor = m_cmdLen;
         }
         return true;
     }
     // Backspace
     if (qtKey == Qt::Key_Backspace) {
-        if (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        if (m_cmdCursor > 0) {
+            for (int i = m_cmdCursor - 1; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
+            --m_cmdLen; --m_cmdCursor; m_cmdBuf[m_cmdLen] = 0;
+            if (m_bufLen > 0) { --m_bufLen; m_buf[m_bufLen] = 0; }
+        }
         return true;
     }
+    if (qtKey == Qt::Key_Left) { if (m_cmdCursor > 0) --m_cmdCursor; return true; }
+    if (qtKey == Qt::Key_Right) { if (m_cmdCursor < m_cmdLen) ++m_cmdCursor; return true; }
     // Printable characters
     if (uni >= 32 && uni <= 126) {
         if (m_cmdLen < 250) {
-            m_cmdBuf[m_cmdLen++] = (char)uni;
+            for (int i = m_cmdLen; i > m_cmdCursor; --i) m_cmdBuf[i] = m_cmdBuf[i - 1];
+            m_cmdBuf[m_cmdCursor++] = (char)uni;
+            ++m_cmdLen;
             char tmp[2] = {(char)uni, 0};
             appendOutput(tmp);
+            m_histIdx = -1;
         }
         return true;
     }

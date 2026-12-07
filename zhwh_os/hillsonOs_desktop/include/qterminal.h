@@ -36,6 +36,7 @@ private:
     int   m_bufMax;
     char  m_cmdBuf[256];
     int   m_cmdLen;
+    int   m_cmdCursor;
     int   m_scrollOffset;
     char  m_history[20][256];  // command history
     int   m_histCount;

@@ -112,9 +112,12 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     for (int i = 0; i < prompt_len; ++i) request[8 + i] = prompt[i];
 
     g_aiLastNetError = 0;
-    if (ai_wifi_status() != 8) return -6;
-    if (ai_net_set_device("wlan1") < 0) return -6;
-    if (ai_net_bind_udp(AI_GATEWAY_REPLY_PORT) < 0) return -3;
+    int wifi = ai_wifi_status();
+    if (wifi != 8) { g_aiLastNetError = wifi; return -6; }
+    int dev_rc = ai_net_set_device("wlan1");
+    if (dev_rc < 0) { g_aiLastNetError = dev_rc; return -6; }
+    int bind_rc = ai_net_bind_udp(AI_GATEWAY_REPLY_PORT);
+    if (bind_rc < 0) { g_aiLastNetError = bind_rc; return -3; }
     /* The kernel currently exposes one UDP receive slot.  Consume any late
      * reply from the previous request before sending a new request ID. */
     for (int stale = 0; stale < 8; ++stale) {
@@ -288,6 +291,10 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_bgColor = 0x00101824;
     m_outputLen = 0;
     m_commandLen = 0;
+    m_commandCursor = 0;
+    m_historyCount = 0;
+    m_historyIndex = -1;
+    for (int i = 0; i < 20; ++i) m_history[i][0] = 0;
     m_scrollOffset = 0;
     m_loadPercent = 0;
     m_loadActive = false;
@@ -363,7 +370,9 @@ void QIAssistant::showHelp()
     appendLine("  note TEXT  - save a note in /ai_memory.log");
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
-    appendLine("  api server IPv4 - set Granite host bridge address");
+    appendLine("  ai agent server IPv4 - set Granite host bridge address");
+    appendLine("  ai agent ask TEXT - ask Granite as a local read-only Agent");
+    appendLine("  api server IPv4 - alias for ai agent server");
     appendLine("  ask TEXT   - ask Granite and enter ask> conversation mode");
     appendLine("  exit       - leave ask> conversation mode");
     appendLine("  Granite may call read-only system_status/memory_check agents");
@@ -452,12 +461,18 @@ void QIAssistant::askGranite(const char *prompt)
         if (rc < 0) {
             if (round == 0 && rc == -2) appendLine("[API] Prompt is empty or exceeds 504 bytes.");
             else if (rc == -3) appendLine("[API] Could not bind UDP reply port 45001.");
-            else if (rc == -6) appendLine("[API] Wi-Fi is not connected. Run wifi connect, then wifi status.");
+            else if (rc == -6) {
+                append("[API] Wi-Fi/device setup failed (status/result=");
+                if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
+                else appendNumber((uint32_t)g_aiLastNetError);
+                appendLine("). Check wifi status and wlan1 enumeration.");
+            }
             else if (rc == -4) {
                 append("[API] UDP send failed, kernel error=");
                 if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
                 else appendNumber((uint32_t)g_aiLastNetError);
                 appendLine("");
+                appendLine("[API] Check bridge IP, wlan1 selection, and same-LAN reachability.");
             } else appendLine("[API] Relay timed out; verify relay IP and service.");
             return;
         }
@@ -495,6 +510,18 @@ void QIAssistant::executeCommand()
     const char *cmd = m_command;
     while (*cmd == ' ') ++cmd;
 
+    if (*cmd) {
+        int slot = m_historyCount % 20;
+        int i = 0;
+        while (cmd[i] && i < (int)sizeof(m_history[slot]) - 1) {
+            m_history[slot][i] = cmd[i];
+            ++i;
+        }
+        m_history[slot][i] = 0;
+        ++m_historyCount;
+        m_historyIndex = -1;
+    }
+
     if (m_chatMode) {
         if (text_equal(cmd, "exit")) {
             m_chatMode = false;
@@ -503,6 +530,7 @@ void QIAssistant::executeCommand()
             askGranite(cmd);
         }
         m_commandLen = 0;
+        m_commandCursor = 0;
         m_command[0] = 0;
         append(m_chatMode ? "ask> " : "> ");
         return;
@@ -609,10 +637,12 @@ void QIAssistant::executeCommand()
             append("/"); appendNumber(info.step_count); appendLine("");
             if (info.result[0]) appendLine(info.result);
         }
-    } else if (ai_starts_with(cmd, "api server ")) {
-        const char *ip = cmd + 11;
+    } else if (ai_starts_with(cmd, "ai agent server ") ||
+               ai_starts_with(cmd, "api server ")) {
+        int prefix_len = ai_starts_with(cmd, "ai agent server ") ? 16 : 11;
+        const char *ip = cmd + prefix_len;
         if (!ai_valid_ipv4(ip)) {
-            appendLine("[API] Usage: api server <relay IPv4>");
+            appendLine("[API] Usage: ai agent server <bridge IPv4>");
         } else {
             int i = 0;
             while (ip[i] && i < (int)sizeof(g_aiGatewayIP) - 1) {
@@ -620,11 +650,18 @@ void QIAssistant::executeCommand()
                 ++i;
             }
             g_aiGatewayIP[i] = 0;
-            append("[API] LAN relay set to "); appendLine(g_aiGatewayIP);
+            append("[API] Granite Agent bridge set to "); appendLine(g_aiGatewayIP);
         }
+    } else if (ai_starts_with(cmd, "ai agent ask ")) {
+        const char *prompt = cmd + 13;
+        while (*prompt == ' ') ++prompt;
+        if (!*prompt) appendLine("[Usage] ai agent ask <question>");
+        else if (!g_aiGatewayIP[0])
+            appendLine("[API] Set bridge first: ai agent server <bridge IPv4>");
+        else askGranite(prompt);
     } else if (ai_starts_with(cmd, "ask ")) {
         if (!g_aiGatewayIP[0]) {
-            appendLine("[API] Set relay first: api server <relay IPv4>");
+            appendLine("[API] Set bridge first: ai agent server <bridge IPv4>");
         } else {
             m_chatMode = true;
             askGranite(cmd + 4);
@@ -632,6 +669,7 @@ void QIAssistant::executeCommand()
     } else if (*cmd) appendLine("Unknown command. Type help.");
 
     m_commandLen = 0;
+    m_commandCursor = 0;
     m_command[0] = 0;
     append(m_chatMode ? "ask> " : "> ");
 }
@@ -643,29 +681,46 @@ bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)
         return true;
     }
     if (qtKey == Qt::Key_Backspace) {
-        if (m_commandLen > 0) {
+        if (m_commandCursor > 0) {
+            for (int i = m_commandCursor - 1; i < m_commandLen - 1; ++i)
+                m_command[i] = m_command[i + 1];
             --m_commandLen;
+            --m_commandCursor;
             m_command[m_commandLen] = 0;
-            if (m_outputLen > 0) {
-                --m_outputLen;
-                m_output[m_outputLen] = 0;
-            }
+            if (m_outputLen > 0) { --m_outputLen; m_output[m_outputLen] = 0; }
         }
         return true;
     }
+    if (qtKey == Qt::Key_Left) { if (m_commandCursor > 0) --m_commandCursor; return true; }
+    if (qtKey == Qt::Key_Right) { if (m_commandCursor < m_commandLen) ++m_commandCursor; return true; }
     if (qtKey == Qt::Key_Up) {
-        if (m_scrollOffset > 0) --m_scrollOffset;
+        if (m_historyCount > 0) {
+            if (m_historyIndex < 0) m_historyIndex = m_historyCount - 1;
+            else if (m_historyIndex > 0) --m_historyIndex;
+            const char *h = m_history[m_historyIndex % 20];
+            int n = 0; while (h[n] && n < (int)sizeof(m_command) - 1) { m_command[n] = h[n]; ++n; }
+            m_command[n] = 0; m_commandLen = m_commandCursor = n;
+        } else if (m_scrollOffset > 0) --m_scrollOffset;
         return true;
     }
     if (qtKey == Qt::Key_Down) {
-        ++m_scrollOffset;
+        if (m_historyIndex >= 0) {
+            ++m_historyIndex;
+            if (m_historyIndex >= m_historyCount) {
+                m_historyIndex = -1; m_commandLen = m_commandCursor = 0; m_command[0] = 0;
+            } else {
+                const char *h = m_history[m_historyIndex % 20];
+                int n = 0; while (h[n] && n < (int)sizeof(m_command) - 1) { m_command[n] = h[n]; ++n; }
+                m_command[n] = 0; m_commandLen = m_commandCursor = n;
+            }
+        } else ++m_scrollOffset;
         return true;
     }
     if (unicode >= 32 && unicode <= 126 && m_commandLen < (int)sizeof(m_command) - 1) {
-        m_command[m_commandLen++] = (char)unicode;
+        for (int i = m_commandLen; i > m_commandCursor; --i) m_command[i] = m_command[i - 1];
+        m_command[m_commandCursor++] = (char)unicode;
+        ++m_commandLen;
         m_command[m_commandLen] = 0;
-        char t[2] = { (char)unicode, 0 };
-        append(t);
         return true;
     }
     return false;
@@ -808,6 +863,8 @@ void QIAssistant::paintEvent(QPainter *painter)
     painter->setColor(0x0000FF80);
     painter->drawText(x + 8, y + m_h - 14, ">");
     painter->drawText(x + 20, y + m_h - 14, m_command);
+    int caret_col = m_commandCursor < 80 ? m_commandCursor : 80;
+    painter->fillRect(x + 20 + caret_col * 8, y + m_h - 15, 2, 10);
 }
 
 QDesktopWindow *createAIAssistantApp(QDesktop *desktop)
