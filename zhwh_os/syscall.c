@@ -167,7 +167,13 @@ static int copy_user_string(char *dst, uint32_t dst_size, const char *src) {
 
     uint32_t cr3;
     __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
-    uint32_t *pd = (uint32_t *)phys_to_virt(cr3 & ~0xFFFu);
+    /* A userspace CR3 can live above the kernel's 8 MiB direct-map area. */
+    uint32_t *pd = (uint32_t *)map_highmem_physical(cr3 & ~0xFFFu,
+                                                    PAGE_SIZE, 0);
+    if (!pd) {
+        dst[0] = '\0';
+        return -1;
+    }
     uint32_t src_addr = (uint32_t)src;
 
     if (src_addr >= 0xC0000000u) {
@@ -187,7 +193,9 @@ static int copy_user_string(char *dst, uint32_t dst_size, const char *src) {
         uint32_t page_off = addr & 0xFFFu;
         uint32_t pde = pd[(addr >> 22) & 0x3FFu];
         if (!(pde & 1u)) break;
-        uint32_t *pt = (uint32_t *)phys_to_virt(pde & ~0xFFFu);
+        uint32_t *pt = (uint32_t *)map_highmem_physical(pde & ~0xFFFu,
+                                                        PAGE_SIZE, 0);
+        if (!pt) break;
         uint32_t pte = pt[(addr >> 12) & 0x3FFu];
         if (!(pte & 1u)) break;
 

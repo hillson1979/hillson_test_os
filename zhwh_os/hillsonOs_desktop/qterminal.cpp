@@ -1100,8 +1100,11 @@ void QTerminal::paintEvent(QPainter *painter) {
     /* Keep a static insertion caret visible at the input position. */
     int totalLines = termLineCount(m_buf);
     int maxOffset = totalLines > maxLines ? totalLines - maxLines : 0;
-    if (m_scrollOffset == maxOffset) {
-        int prompt_col = col >= 2 ? col - 2 : 0;
+    /* The command buffer is independent of scrollback.  Always paint it at
+     * the bottom row so keyboard input remains visible even while output is
+     * scrolled or the buffer has just been truncated. */
+    if (1) {
+        int prompt_col = 0;
         /* ly is the baseline of the unterminated prompt line because the
          * renderer advances only after seeing a newline. */
         /* Keep the editable prompt anchored to the terminal's last row.  The
