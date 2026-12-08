@@ -806,10 +806,62 @@ task_t* do_fork(void) {
     // 为什么要独立 CR3？
     // fork: 共享 CR3，execv 会创建新映射
     extern uint32_t kernel_page_directory_phys;
-    child->pde = (uint32_t*)kernel_page_directory_phys;
-    child->cr3 = (uint32_t*)kernel_page_directory_phys;
+    /* fork must not leave parent and child on the same CR3.  Clone the
+     * page-directory and user page tables; user pages use the existing COW
+     * fault path, while the supervisor half remains shared. */
+    uint32_t child_pd_phys = pmm_alloc_page();
+    uint32_t *parent_pd = (uint32_t *)map_highmem_physical(current_cr3 & ~0xfffu,
+                                                            PAGE_SIZE, 0x3);
+    uint32_t *child_pd = child_pd_phys ? (uint32_t *)map_highmem_physical(
+        child_pd_phys, PAGE_SIZE, 0x3) : NULL;
+    uint32_t *kernel_pd = (uint32_t *)phys_to_virt(kernel_page_directory_phys);
+    if (!child_pd_phys || !parent_pd || !child_pd || !kernel_pd) {
+        printf("[do_fork] ERROR: cannot create child page directory\n");
+        if (child_pd_phys) pmm_free_page(child_pd_phys);
+        pmm_free_page(kstack_phys);
+        pmm_free_page(child_phys);
+        __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3));
+        return NULL;
+    }
+    memset(child_pd, 0, PAGE_SIZE);
+    for (uint32_t i = 0; i < 1024; ++i) {
+        uint32_t pde = parent_pd[i];
+        if (!(pde & PAGE_PRESENT)) {
+            if (i >= 768) child_pd[i] = kernel_pd[i] & ~PAGE_USER;
+            continue;
+        }
+        if (pde & PAGE_USER) {
+            uint32_t pt_phys = pmm_alloc_page();
+            uint32_t *parent_pt = (uint32_t *)map_highmem_physical(
+                pde & ~0xfffu, PAGE_SIZE, 0x3);
+            uint32_t *child_pt = pt_phys ? (uint32_t *)map_highmem_physical(
+                pt_phys, PAGE_SIZE, 0x3) : NULL;
+            if (!pt_phys || !parent_pt || !child_pt) {
+                printf("[do_fork] ERROR: cannot clone user page table %u\n", i);
+                if (pt_phys) pmm_free_page(pt_phys);
+                pmm_free_page(child_pd_phys);
+                pmm_free_page(kstack_phys);
+                pmm_free_page(child_phys);
+                __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3));
+                return NULL;
+            }
+            memcpy(child_pt, parent_pt, PAGE_SIZE);
+            for (uint32_t j = 0; j < 1024; ++j) {
+                if (parent_pt[j] & PAGE_PRESENT) {
+                    parent_pt[j] &= ~PAGE_WRITABLE;
+                    child_pt[j] &= ~PAGE_WRITABLE;
+                }
+            }
+            child_pd[i] = pt_phys | (pde & 0xfffu);
+        } else if (i >= 768) {
+            child_pd[i] = kernel_pd[i] & ~PAGE_USER;
+        }
+    }
+    child->pde = (uint32_t*)child_pd_phys;
+    child->cr3 = (uint32_t*)child_pd_phys;
     child->directory = child->cr3;
-    printf("[do_fork] Child sharing CR3: 0x%x\n", kernel_page_directory_phys);
+    printf("[do_fork] Child private CR3=0x%x (parent=0x%x)\n",
+           child_pd_phys, current_cr3 & ~0xfffu);
 
     // 复制 trapframe
     // ⚠️⚠️⚠️ 关键修复：子进程的内核栈布局必须匹配 switch_to + interrupt_exit 的期望

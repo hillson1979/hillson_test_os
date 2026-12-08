@@ -38,6 +38,7 @@ unsigned int time_seconds(void);
 #define SYS_WIFI_LOAD_FIRMWARE 40 // WiFi 固件加载（完整）
 #define SYS_WIFI_CONNECT_LOG 54
 #define SYS_USB_LOG_PAGE 90
+#define SYS_EXECV 41
 #define SYS_NET_RECV_UDP 53    // 🔥 接收 UDP 数据
 //#define SYS_EXECV 41     // execv 系统调用（暂时禁用）
 #define SYS_LSPCI 42      // 🔥 新增：列出 PCI 设备

@@ -123,7 +123,7 @@ OFFSET_GEN = gen_asm_offsets
 OFFSET_HEADER = task_offsets.s
 
 # 默认目标（依赖自动生成的偏移量文件）
-all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop ai ai-probe
+all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop longrun ai ai-probe
 
 opengl-test:
 	+$(MAKE) -C opengl gl_test.elf
@@ -184,6 +184,9 @@ ai-inference:
 ai-probe:
 	+$(MAKE) -C ai/probe gguf_probe.elf
 
+longrun:
+	+$(MAKE) -C test/longrun longrun.elf
+
 $(TARGET): $(OBJECTS) linker/os.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 	@echo "Linked: $@"
@@ -221,7 +224,7 @@ clean:
 	rm -f $(OBJECTS) $(TARGET) $(RAW_TARGET) *.o *~ *.map *.iso $(OFFSETcalc) $(OFFSET_GEN) $(OFFSET_HEADER)
 	@echo "Cleaned object files and binaries"
 
-.PHONY: all desktop lvglanet ai ai-agent ai-inference ai-probe graph-objects opengl-test clean help
+.PHONY: all desktop lvglanet longrun ai ai-agent ai-inference ai-probe graph-objects opengl-test clean help
 
 help:
 	@echo "可用目标:"

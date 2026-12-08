@@ -668,12 +668,16 @@ int wifi_fw_load(const uint8_t *fw, uint32_t size) {
 
 // 进程控制系统调用包装函数
 int spawn(const char *path, const char *arg) {
-    int ret;
-    __asm__ volatile("int $0x80"
-        : "=a"(ret)
-        : "a"(63), "b"(path), "c"(arg)
-        : "memory", "cc");
-    return ret;
+    /* Keep the caller alive: fork first, then replace only the child image. */
+    int pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        (void)arg;
+        execv(path, (char *const *)0);
+        exit(127);
+    }
+    return pid;
 }
 
 int execv(const char *path, char *const argv[]) {

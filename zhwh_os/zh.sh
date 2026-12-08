@@ -12,6 +12,7 @@ cp kernel.bin iso/boot/
 # 只复制存在的 .elf 文件
 
 [ -f test/lvglanet.elf ] && cp test/lvglanet.elf iso/boot/
+[ -f test/longrun/longrun.elf ] && cp test/longrun/longrun.elf iso/boot/
 
 [ -f hillsonOs_desktop/desktop.elf ] && cp hillsonOs_desktop/desktop.elf iso/boot/
 [ -f opengl/gl_test.elf ] && cp opengl/gl_test.elf iso/boot/
@@ -30,6 +31,12 @@ menuentry "HillsonOS Desktop" {
     multiboot2 /boot/kernel.bin
     module2 /boot/desktop.elf
     
+    boot
+}
+
+menuentry "HillsonOS 72-hour network stability test" {
+    multiboot2 /boot/kernel.bin
+    module2 /boot/longrun.elf
     boot
 }
 
