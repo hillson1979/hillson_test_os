@@ -115,8 +115,6 @@ extern void *kmalloc(uint32_t size);
 extern void kfree(void *ptr);
 extern uint32_t kernel_page_directory_phys;
 extern void map_page(uint32_t pde_phys, uint32_t vaddr, uint32_t paddr, uint32_t flags);
-struct trapframe *saved_desktop_tf = 0;  /* spawn JVM ???????????????????????? */
-struct task_t *saved_desktop_task = 0;   /* ???????????????????????? */
 
 /*
 typedef struct trapframe {
@@ -235,112 +233,6 @@ static int sys_write(uint32_t fd, const char *buf, uint32_t len) {
     return (int)len;
 }
 
-/*  */
-void do_exit(int code) {
-    extern task_t *current_task[];
-    extern int need_resched;
-    task_t *task = current_task[logical_cpu_id()];
-
-    if (!task) {
-        printf("[do_exit] No current task!\n");
-        return;
-    }
-
-    printf("[do_exit] Task %d exiting with code %d\n", task->pid, code);
-
-    // 1. 
-    task->state = PS_TERMNAT;
-
-    // 2. user_stack ?????????????????????????????????, ????????????
-    // (?????? PD ?????????????????????????????????
-    task->user_stack = 0;
-
-    // 3. 
-    // task->pde 
-    if (task->pde != 0 && task->pde != (uint32_t*)0x101000) {
-        printf("[do_exit] Freeing user page directory at 0x%x (virt)\n", (uint32_t)task->pde);
-        // TODO: 
-        // 
-        // pmm_free_page 
-        //  virt_to_phys 
-        printf("[do_exit] TODO: Need virt_to_phys conversion for PDE\n");
-        task->pde = 0;
-    }
-
-    // 4.  trapframe
-    if (task->tf != 0) {
-        printf("[do_exit] Trapframe was at 0x%x (will be freed with kstack)\n", (uint32_t)task->tf);
-        task->tf = 0;
-    }
-
-    // 5.  (kstack) 
-    // 
-    // 
-    printf("[do_exit] Kernel stack at 0x%x (keeping for now)\n", task->kstack);
-
-    // 6. 
-    // TODO: 
-    printf("[do_exit] Task %d marked as terminated\n", task->pid);
-
-    // 7. spawn ??????????????????, ????????????
-    extern struct trapframe *saved_desktop_tf;
-    extern struct task_t *saved_desktop_task;
-    if (saved_desktop_tf != 0 && saved_desktop_task != 0) {
-        /* Persist the foreground AI/session log to the physical USB model disk.
-         * Failure is non-fatal: desktop restoration must always continue. */
-        extern void *console_get_buf(void);
-        extern int console_get_len(void);
-        int log_len = console_get_len();
-        if (log_len > 65536) log_len = 65536;
-        int log_ret = fat32_overwrite_file("/usb/USB.log",
-                                           (const char *)console_get_buf(),
-                                           (uint32_t)log_len);
-        printf("[do_exit] USB AI log save %s (%d bytes)\n",
-               log_ret == 0 ? "OK" : "failed", log_len);
-
-        printf("[do_exit] Restoring desktop pid=%d\n", saved_desktop_task->pid);
-        struct trapframe *dtf = saved_desktop_tf;
-        struct task_t *dtask = saved_desktop_task;
-        saved_desktop_tf = 0;
-        saved_desktop_task = 0;
-        dtask->state = 1; // PS_RUNNING
-        dtask->tf = dtf;
-        current_task[logical_cpu_id()] = dtask;
-        extern void task_to_user_mode_with_task(struct task_t*);
-        task_to_user_mode_with_task(dtask);
-    }
-
-    // 8.
-    need_resched = 1;
-
-    // 9.
-    // 
-    task_t *next = task->next;
-    if (next == task || next->state == PS_TERMNAT || next->state == PS_DESTROY) {
-        printf("[do_exit] No more runnable tasks, halting...\n");
-        extern void klog_save_to_ramfs(void);
-        klog_save_to_ramfs();
-        __asm__ volatile("cli");
-        while (1) {
-            __asm__ volatile("hlt");
-        }
-    }
-
-    // 
-    // 
-}
-
-/* sys_exit(code) */
-static void sys_exit(int code) {
-    do_exit(code);
-
-    //  do_exit 
-    // 
-    while (1) {
-        __asm__ volatile("hlt");
-    }
-}
-
 // ???????????????????????????user/libuser.h ???????????????
 #define SYS_PRINTF 1
 #define SYS_EXIT 2
@@ -363,6 +255,7 @@ static void sys_exit(int code) {
 #define SYS_EXECV 41
 #define SYS_SPAWN 63
 #define SYS_LS_DISK 79  // list local disk directory
+#define SYS_TASK_STATE 97  // 查询任务状态（父进程等待子进程退出）
 
 void syscall_dispatch(struct trapframe *tf) {
      
@@ -457,6 +350,10 @@ void syscall_dispatch(struct trapframe *tf) {
             // do_exit() 
             // 
             tf->eax = 0;
+            break;
+        case SYS_TASK_STATE:
+            // 查询任务状态，父进程等待子进程退出时轮询用（对标 waitpid 的最小实现）
+            tf->eax = do_task_state((pid_t)arg1);
             break;
         case SYS_YIELD: {
             /* USB host polling is owned by handle_idle_state() in task.c.
@@ -1223,302 +1120,13 @@ void syscall_dispatch(struct trapframe *tf) {
             break;
         }
         case SYS_EXECV: {
-            // execv(path, argv) ????????????ELF ?????????
-            const char *path = (const char *)arg1;
-            printf("[execv] path=0x%x\n", (uint32_t)path);
-
-            // ---- 1. ???????????????????????????----
-            char kpath[256];
-            {
-                uint32_t str_virt = (uint32_t)path;
-                if (str_virt >= 0xC0000000) {
-                    int i = 0;
-                    while (i < 255 && path[i]) kpath[i] = path[i], i++;
-                    kpath[i] = '\0';
-                } else {
-                    uint32_t *pd_virt = (uint32_t*)phys_to_virt(kernel_page_directory_phys);
-                    uint32_t pd_idx = (str_virt >> 22) & 0x3FF;
-                    uint32_t pt_idx = (str_virt >> 12) & 0x3FF;
-                    uint32_t page_off = str_virt & 0xFFF;
-                    uint32_t pde_entry = pd_virt[pd_idx];
-
-                    if (!(pde_entry & 0x1)) { tf->eax = -1; break; }
-                    uint32_t pt_phys = pde_entry & ~0xFFF;
-                    uint32_t *pt_virt = (uint32_t*)map_highmem_physical(pt_phys, 4096, 0);
-                    if (!pt_virt) { tf->eax = -1; break; }
-                    uint32_t pte = pt_virt[pt_idx];
-                    if (!(pte & 0x1)) { tf->eax = -1; break; }
-                    uint32_t phys_page = pte & ~0xFFF;
-                    uint8_t *user_page = (uint8_t*)map_highmem_physical(phys_page, 4096, 0);
-                    if (!user_page) { tf->eax = -1; break; }
-                    int i;
-                    for (i = 0; i < 255; i++) {
-                        kpath[i] = user_page[page_off + i];
-                        if (!kpath[i]) break;
-                    }
-                    kpath[i] = '\0';
-                }
-            }
-            printf("[execv] path='%s'\n", kpath);
-
-            // ---- 2. ?????????????????????ELF ?????? ----
-            struct file *fp = filp_open(kpath, 0);
-            if (!fp) { printf("[execv] Cannot open '%s'\n", kpath); tf->eax = -1; break; }
-            printf("[execv] File opened, inode=%d\n", fp->f_inode->i_ino);
-
-            uint32_t file_size = (uint32_t)filp_lseek(fp, 0, 2);
-            filp_lseek(fp, 0, 0);
-            if (file_size < 52 || file_size > 16*1024*1024) {
-                printf("[execv] Bad file size %u\n", file_size);
-                filp_close(fp); tf->eax = -1; break;
-            }
-
-            uint8_t *elf_buf = (uint8_t*)kmalloc(file_size);
-            if (!elf_buf) { filp_close(fp); tf->eax = -1; break; }
-
-            // ???????????????????????????(fork ????????????????????? ????????????????????? PD)
-            uint32_t map_target_pd = kernel_page_directory_phys;
-            {
-                task_t *ct = current_task[logical_cpu_id()];
-                if (ct && ct->cr3) {
-                    uint32_t c = (uint32_t)ct->cr3;
-                    if (c >= 0x1000) map_target_pd = c & ~0xFFF;
-                }
-            }
-            printf("[execv] Using PD: 0x%x\n", map_target_pd);
-
-            // ?????? kmalloc ????????????kmalloc ?????? phys_to_virt ???????????????8MB
-            // identity ????????????????????????????????????
-            {
-                uint32_t buf_phys = (uint32_t)elf_buf - 0xC0000000;
-                for (uint32_t off = 0; off < file_size; off += 4096) {
-                    map_page(map_target_pd,
-                             (uint32_t)elf_buf + off,
-                             buf_phys + off, 0x3);
-                }
-            }
-
-            int total_read = 0;
-            while (total_read < (int)file_size) {
-                int n = filp_read(fp, (char*)elf_buf + total_read, file_size - total_read);
-                if (n <= 0) break;
-                total_read += n;
-            }
-            filp_close(fp);
-            printf("[execv] Read %d bytes\n", total_read);
-
-            if (total_read < 52) { kfree(elf_buf); tf->eax = -1; break; }
-
-            // ---- 3. ?????? ELF ----
-            Elf32_Ehdr *eh = (Elf32_Ehdr *)elf_buf;
-            if (eh->e_ident[0] != 0x7F || eh->e_ident[1] != 'E' ||
-                eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F') {
-                printf("[execv] Not a valid ELF\n");
-                kfree(elf_buf); tf->eax = -1; break;
-            }
-            printf("[execv] ELF entry=0x%x phoff=%u phnum=%u\n",
-                   eh->e_entry, eh->e_phoff, eh->e_phnum);
-
-            // ---- 5. ?????? PT_LOAD ???----
-            {
-                Elf32_Phdr *ph = (Elf32_Phdr *)(elf_buf + eh->e_phoff);
-                for (int i = 0; i < eh->e_phnum; i++, ph++) {
-                    if (ph->p_type != 1) continue;
-                    uint32_t va = ph->p_vaddr, memsz = ph->p_memsz;
-                    uint32_t filesz = ph->p_filesz, file_off = ph->p_offset;
-                    printf("[execv] PT_LOAD va=0x%x memsz=0x%x filesz=0x%x\n", va, memsz, filesz);
-
-                    for (uint32_t off = 0; off < memsz; off += 4096) {
-                        uint32_t dst_va = va + off;
-                        uint32_t dst_pa = pmm_alloc_page();
-                        if (!dst_pa) { kfree(elf_buf); tf->eax = -1; goto execv_done; }
-
-                        uint8_t *dst_virt = (dst_pa >= 0x800000) ?
-                            (uint8_t*)map_highmem_physical(dst_pa, 4096, 0x3) :
-                            (uint8_t*)phys_to_virt(dst_pa);
-                        memset(dst_virt, 0, 4096);
-
-                        if (off < filesz) {
-                            uint32_t copy_sz = (off + 4096 > filesz) ? (filesz - off) : 4096;
-                            memcpy(dst_virt, elf_buf + file_off + off, copy_sz);
-                        }
-                        map_page(map_target_pd, dst_va, dst_pa, 0x007);
-                    }
-                }
-                printf("[execv] ELF segments loaded\n");
-            }
-
-            // ---- 5. ???????????????(129 ??? 0xBFF7F000 - 0xBFFFFFFF) ---- (129 ??? 0xBFF7F000 - 0xBFFFFFFF) ----
-            {
-                for (int i = 0; i < 129; i++) {
-                    uint32_t sp = pmm_alloc_page();
-                    if (!sp) { kfree(elf_buf); tf->eax = -1; goto execv_done; }
-                    uint32_t sva = 0xC0000000 - (i + 1) * 4096;
-                    map_page(map_target_pd, sva, sp, 0x007);
-                }
-                printf("[execv] Stack mapped\n");
-            }
-
-            // ---- 6b. ?????? trapframe ----
-            {
-                tf->eip     = eh->e_entry;
-                tf->cs      = 0x1B;
-                tf->ds      = 0x23;
-                tf->es      = 0x23;
-                tf->fs      = 0x23;
-                tf->gs      = 0x23;
-                tf->ss      = 0x23;
-                tf->eflags  = 0x00000202;
-                tf->esp     = 0xC0000000 - 64;
-                tf->ebp     = 0;
-                tf->eax     = 0;
-
-                task_t *ct = current_task[logical_cpu_id()];
-                if (ct) ct->user_stack = (uint32_t*)0xC0000000;
-
-                printf("[execv] Done: eip=0x%x esp=0x%x entry=0x%x\n",
-                       tf->eip, tf->esp, eh->e_entry);
-            }
-
-            kfree(elf_buf);
-            tf->eax = 0;
-
-            execv_done:
+            // execv(path, argv) - 加载并执行 ELF 程序（实现见 proc/exec.c）
+            tf->eax = do_execv((const char *)arg1, tf);
             break;
         }
         case SYS_SPAWN: {
-            // spawn(path, arg) ????????????????????????ELF
-            const char *spath = (const char *)arg1;
-            const char *sarg  = (const char *)arg2;
-            printf("[spawn] path=0x%x arg=0x%x\n", (uint32_t)spath, (uint32_t)sarg);
-
-            // 1. ????????????
-            char skpath[256];
-            if (!spath) { tf->eax = -1; break; }
-            copy_from_user(skpath, spath, sizeof(skpath) - 1);
-            skpath[sizeof(skpath) - 1] = 0;
-            printf("[spawn] path='%s'\n", skpath);
-
-            // 2. ?????? & ?????? ELF
-            struct file *sfp = filp_open(skpath, 0);
-            if (!sfp) { printf("[spawn] open failed\n"); tf->eax = -1; break; }
-            uint32_t ssize = (uint32_t)filp_lseek(sfp, 0, 2); filp_lseek(sfp, 0, 0);
-            if (ssize < 52 || ssize > 16*1024*1024) { filp_close(sfp); tf->eax = -1; break; }
-            uint8_t *self = (uint8_t*)kmalloc(ssize);
-            if (!self) { filp_close(sfp); tf->eax = -1; break; }
-            // ?????? kmalloc ??????
-            {
-                uint32_t bp = (uint32_t)self - 0xC0000000;
-                for (uint32_t o = 0; o < ssize; o += 4096)
-                    map_page(kernel_page_directory_phys, (uint32_t)self + o, bp + o, 0x3);
-            }
-            int sr = 0; while (sr < (int)ssize) { int n = filp_read(sfp, (char*)self + sr, ssize - sr); if (n <= 0) break; sr += n; }
-            filp_close(sfp);
-            if (sr < 52) { kfree(self); tf->eax = -1; break; }
-
-            // 3. ?????? ELF
-            Elf32_Ehdr *seh = (Elf32_Ehdr *)self;
-            if (seh->e_ident[0] != 0x7F || seh->e_ident[1] != 'E' || seh->e_ident[2] != 'L' || seh->e_ident[3] != 'F')
-                { kfree(self); tf->eax = -1; break; }
-
-            // 4. ?????????????????? JVM ?????? (PID=2), ???????????????
-            extern task_t *current_task[];
-            static task_t *jvm_task = 0;
-            if (!jvm_task) {
-                extern task_t *init_task(bool with_ustack);
-                jvm_task = init_task(true);
-            }
-            task_t *newt = jvm_task;
-            if (!newt) { tf->eax = -1; break; }
-            /* ?????????????????? ???????????? */
-
-            // 5. ?????? PT_LOAD ????????? PD (JVM ?????????0xA0000000, ?????????
-            Elf32_Phdr *sph = (Elf32_Phdr *)(self + seh->e_phoff);
-            for (int i = 0; i < seh->e_phnum; i++, sph++) {
-                if (sph->p_type != 1) continue;
-                for (uint32_t o = 0; o < sph->p_memsz; o += 4096) {
-                    uint32_t dva = sph->p_vaddr + o;
-                    uint32_t dpa = pmm_alloc_page();
-                    if (!dpa) { kfree(self); tf->eax = -1; goto spawn_done; }
-                    uint8_t *dv = (dpa >= 0x800000) ? (uint8_t*)map_highmem_physical(dpa, 4096, 0x3)
-                                                    : (uint8_t*)phys_to_virt(dpa);
-                    memset(dv, 0, 4096);
-                    if (o < sph->p_filesz) {
-                        uint32_t cs = (o + 4096 > sph->p_filesz) ? (sph->p_filesz - o) : 4096;
-                        memcpy(dv, self + sph->p_offset + o, cs);
-                    }
-                    map_page(kernel_page_directory_phys, dva, dpa, 0x007);
-                }
-            }
-
-            // 6. ?????????(???????????? 0xBF800000, ???????????????0xC0000000)
-            for (int i = 0; i < 16; i++) {
-                uint32_t stp = pmm_alloc_page();
-                if (!stp) { kfree(self); tf->eax = -1; goto spawn_done; }
-                map_page(kernel_page_directory_phys, 0xBF800000 - (i + 1) * 4096, stp, 0x007);
-            }
-
-            // 6b. ????????????????????????
-            uint32_t user_esp = 0xBF800000 - 64;
-            {
-                // ??????????????????????????????
-                char argbuf[128]; int alen = 0;
-                if (sarg)
-                    copy_from_user(argbuf, sarg, sizeof(argbuf) - 1);
-                else
-                    argbuf[0] = 0;
-                argbuf[sizeof(argbuf) - 1] = 0;
-                if (argbuf[0] == 0) {
-                    argbuf[0] = 'H';
-                    argbuf[1] = 'e';
-                    argbuf[2] = 'l';
-                    argbuf[3] = 'l';
-                    argbuf[4] = 'o';
-                    argbuf[5] = 0;
-                }
-                alen = 0;
-                while (alen < 127 && argbuf[alen]) alen++;
-                // ??????: [string\0][padding][NULL][ptr_to_string][1(argc)]
-                uint32_t str_va = user_esp - ((alen + 1 + 3) / 4 * 4);
-                uint32_t argv_va = str_va - 8;
-                user_esp = argv_va - 12;
-                // ?????????????????????
-                for (int i = 0; i <= alen; i++) {
-                    ((char*)str_va)[i] = argbuf[i];
-                    // ????????????????????????
-                }
-                // ?????? argv ???argc
-                *(uint32_t*)(argv_va + 0) = str_va;
-                *(uint32_t*)(argv_va + 4) = 0;
-                *(uint32_t*)(user_esp + 0) = 0;
-                *(uint32_t*)(user_esp + 4) = 1;
-                *(uint32_t*)(user_esp + 8) = argv_va;
-                printf("[spawn] args: '%s' argv=0x%x argv0=0x%x esp=0x%x\n",
-                       argbuf, argv_va, str_va, user_esp);
-            }
-
-            // 7. ?????? trapframe
-            newt->tf->eip = seh->e_entry;
-            newt->tf->cs = 0x1B; newt->tf->ds = 0x23; newt->tf->es = 0x23;
-            newt->tf->fs = 0x23; newt->tf->gs = 0x23; newt->tf->ss = 0x23;
-            newt->tf->eflags = 0x202;
-            newt->tf->esp = user_esp;
-            newt->tf->eax = 0; newt->tf->ebp = 0;
-            newt->pde = (uint32_t*)kernel_page_directory_phys;
-            newt->cr3 = (uint32_t*)kernel_page_directory_phys;
-            newt->user_stack = (uint32_t*)1;  /* ????????????????????? ?????????*/
-
-            // 8. ???????????????
-            /* ELF ??????????????? kfree ?????????????????????????????? spawn ?????? */
-            tf->eax = (int)newt->pid;
-            extern struct trapframe *saved_desktop_tf;
-            extern struct task_t *saved_desktop_task;
-            saved_desktop_tf = tf;
-            saved_desktop_task = current_task[logical_cpu_id()];
-            extern void task_to_user_mode_with_task_wrapper(struct task_t*);
-            task_to_user_mode_with_task_wrapper(newt);
-            /* ?????????*/
-            spawn_done:
+            // spawn(path, arg) - 加载 ELF 到 JVM 任务（实现见 proc/spawn.c）
+            tf->eax = do_spawn((const char *)arg1, (const char *)arg2, tf);
             break;
         }
         case SYS_LSPCI: {

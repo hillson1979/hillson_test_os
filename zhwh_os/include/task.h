@@ -207,6 +207,9 @@ void task_to_user_mode_with_task(struct task_t *task);  // 参数通过 task 指
 __attribute__((noinline)) void task_to_user_mode_with_task_wrapper(struct task_t *task);  // C包装函数
 
 void ok_here();
-void do_exit(int code);
+void do_exit(int code);task_t* do_fork(void);
+int do_execv(const char *path, struct trapframe *tf);
+int do_spawn(const char *path, const char *arg, struct trapframe *tf);
+int do_task_state(pid_t pid);
 
 #endif /* _TASK_H */

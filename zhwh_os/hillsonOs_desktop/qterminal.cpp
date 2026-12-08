@@ -33,6 +33,8 @@ int wifi_connect(const char *ssid, const char *password);
 int wifi_disconnect(void);
 int execv(const char *path, char *const argv[]);
 int spawn(const char *path, const char *arg);
+int fork(void);
+int task_state(int pid);
 void yield(void);
 unsigned int time_seconds(void);
 int open(const char *path, int flags);
@@ -888,8 +890,24 @@ void QTerminal::runBuiltin(const char *cmd) {
         const char *a = cmd + 4;
         while (*a == ' ') a++;
         if (!*a) { appendOutput("Usage: exec <path>\n"); return; }
-        execv(a, (char *const *)0);
-        appendOutput("exec failed\n");
+        /* fork+exec（对标 Linux）：子进程独立地址空间加载新程序，
+         * 父进程轮询子进程状态直到退出（对标 waitpid 的轮询版）。
+         * 终端事件循环阻塞在等待里，屏幕由子程序独占，体验同 spawn。 */
+        int pid = fork();
+        if (pid == 0) {
+            execv(a, (char *const *)0);
+            exit(1);  /* execv 失败，子进程退出 */
+        }
+        if (pid < 0) { appendOutput("fork failed\n"); return; }
+        int spin = 0;
+        while (1) {
+            int st = task_state(pid);
+            if (st < 0) { appendOutput("exec: child vanished\n"); break; }
+            if (st == 2) break;  /* PS_TERMNAT */
+            yield();
+            if (++spin > 100000000) { appendOutput("exec: wait timeout\n"); break; }
+        }
+        appendOutput("exec done\n");
         return;
     }
     if (cmd[0]=='l' && cmd[1]=='o' && cmd[2]=='g') {

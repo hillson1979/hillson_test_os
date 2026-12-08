@@ -128,6 +128,7 @@ int getcwd(char *buf, int size);
 // 字符 I/O 系统调用
 int sys_getchar(void);
 void sys_putchar(char c);
+int task_state(int pid);
 
 // 网络系统调用
 int net_ping(const char *ip_addr);  // Ping 指定的 IP 地址（使用默认设备）

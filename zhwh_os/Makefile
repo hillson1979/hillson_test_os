@@ -25,6 +25,7 @@ INCLUDES = -I./include -I./include/fs -I./graph/include -I./graph/framebuffer/in
 # 源文件
 C_SOURCES = kernel.c printf.c vga.c pci.c kmalloc_early.c mm/buddy.c mm/pmm.c mm/kmalloc.c mm/user_vm.c string.c highmem_mapping.c hardware_highmem.c madt_parser.c lapic.c ioapic.c page.c acpi.c mp.c segment.c interrupt.c mm.c task.c sched.c llist.c signal.c userboot.c syscall.c multiboot2.c pci_msi.c msi_test.c klog.c ebpf/ebpf_kernel.c
 C_SOURCES += graph/src/graph.c graph/src/context.c graph/src/window.c graph/src/system.c graph/src/selftest.c graph/backends/framebuffer_backend.c
+C_SOURCES += proc/new.c proc/fork.c proc/exec.c proc/spawn.c proc/exit.c  # 进程生命周期 (new/fork/exec/spawn/exit)
 C_SOURCES += driver/keyboard.c  # 添加键盘驱动
 C_SOURCES += driver/vbe.c  # 添加 VBE 驱动
 C_SOURCES += driver/gpu/intel_gpu.c  # Intel HD 620 safe PCI probe

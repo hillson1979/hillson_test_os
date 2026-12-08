@@ -252,6 +252,9 @@ int printf(const char *fmt, ...) {
 #define SYS_WIFI_FW_CHUNK 38
 #define SYS_WIFI_FW_END 39
 #define SYS_EXECV 41
+#define SYS_GETCHAR 7
+#define SYS_PUTCHAR 8
+#define SYS_TASK_STATE 97
 
 // write 系统调用
 int write(int fd, const char *buf, int len) {
@@ -260,6 +263,40 @@ int write(int fd, const char *buf, int len) {
         "int $0x80"
         : "=a"(ret)
         : "a"(SYS_WRITE), "b"(fd), "c"(buf), "d"(len)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
+// getchar 系统调用
+int sys_getchar(void) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_GETCHAR)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
+// putchar 系统调用
+void sys_putchar(char c) {
+    __asm__ volatile (
+        "int $0x80"
+        :
+        : "a"(SYS_PUTCHAR), "b"((int)c)
+        : "memory", "cc"
+    );
+}
+
+// task_state - 查询任务状态（父进程等待子进程退出用，对标 waitpid 的轮询版）
+int task_state(int pid) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_TASK_STATE), "b"(pid)
         : "memory", "cc"
     );
     return ret;
