@@ -410,6 +410,22 @@ void schedule(void) {
            next->pid, next->esp, next->kstack,
            (uint32_t)next->tf, next->user_stack);
 
+    /* The bootstrap desktop task has no switch_to() register-save frame:
+     * its saved ESP points directly at the interrupt trapframe.  Feeding
+     * that ESP to switch_to() treats EIP/CS as callee-saved registers and
+     * never returns to the desktop.  Restore this task through the same
+     * trapframe path used for a first user entry instead. */
+    if (next->user_stack != 0 && next->tf != 0 &&
+        next->esp == (uint32_t)next->tf) {
+        printf("[schedule] direct trapframe restore for pid=%d\n", next->pid);
+        next->state = PS_RUNNING;
+        current_task[cpu_id] = next;
+        current = next;
+        extern void task_to_user_mode_with_task_wrapper(struct task_t *task);
+        task_to_user_mode_with_task_wrapper(next);
+        __builtin_unreachable();
+    }
+
     // ================================
     // 情况 2: 切换到用户任务 (非首次)
     // ================================

@@ -24,6 +24,28 @@ void do_exit(int code) {
 
     printf("[do_exit] Task %d exiting with code %d\n", task->pid, code);
 
+    /* Remove the exiting task from the circular scheduler chain before it
+     * becomes invisible (user_stack == 0).  Leaving a terminated node as its
+     * own next pointer makes pick_next_task_cfs() spin on it forever and the
+     * desktop parent is never scheduled again. */
+    task_t *prev_task = task->prev;
+    task_t *next_task = task->next;
+    if (prev_task && next_task && prev_task != task && next_task != task) {
+        prev_task->next = next_task;
+        next_task->prev = prev_task;
+        /* SYS_EXIT is still unwinding on this task's kernel stack.  Keep
+         * current_task unchanged until schedule(), but point the dead node at
+         * the surviving successor so pick_next_task_cfs() can leave it. */
+        task->prev = prev_task;
+        task->next = next_task;
+        printf("[do_exit] Unlinked task %d; next runnable pid=%d\n",
+               task->pid, next_task->pid);
+    } else {
+        task->prev = task;
+        task->next = task;
+        printf("[do_exit] Task %d was the only scheduler node\n", task->pid);
+    }
+
     // 1. 
     task->state = PS_TERMNAT;
 
@@ -91,7 +113,8 @@ void do_exit(int code) {
 
     // 9.
     // 
-    task_t *next = task->next;
+    /* Use the successor captured before unlinking. */
+    task_t *next = next_task;
     if (next == task || next->state == PS_TERMNAT || next->state == PS_DESTROY) {
         printf("[do_exit] No more runnable tasks, halting...\n");
         extern void klog_save_to_ramfs(void);
