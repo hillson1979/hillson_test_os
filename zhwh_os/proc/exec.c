@@ -89,6 +89,8 @@ static int copy_exec_path(char *dst, uint32_t dst_size, const char *src,
 
 int do_execv(const char *path, struct trapframe *tf)
 {
+        uint32_t saved_cr3;
+        __asm__ volatile("movl %%cr3, %0" : "=r"(saved_cr3));
         // execv(path, argv) ????????????ELF ?????????
         printf("[execv] path=0x%x\n", (uint32_t)path);
 
@@ -160,6 +162,14 @@ int do_execv(const char *path, struct trapframe *tf)
         printf("[execv] ELF entry=0x%x phoff=%u phnum=%u\n",
                eh->e_entry, eh->e_phoff, eh->e_phnum);
 
+        /* Page-table construction uses the kernel highmem window.  Keep the
+         * kernel address space active for the complete image construction;
+         * switching back between individual map_page calls can leave a newly
+         * allocated highmem-window PDE unavailable to the next access. */
+        if (saved_cr3 != kernel_page_directory_phys)
+            __asm__ volatile("movl %0, %%cr3" :: "r"(kernel_page_directory_phys)
+                             : "memory");
+
         // ---- 5. ?????? PT_LOAD ???----
         {
             Elf32_Phdr *ph = (Elf32_Phdr *)(elf_buf + eh->e_phoff);
@@ -222,8 +232,12 @@ int do_execv(const char *path, struct trapframe *tf)
         }
 
         kfree(elf_buf);
+        if (saved_cr3 != kernel_page_directory_phys)
+            __asm__ volatile("movl %0, %%cr3" :: "r"(saved_cr3) : "memory");
         return 0;
 
         execv_done:
+        if (saved_cr3 != kernel_page_directory_phys)
+            __asm__ volatile("movl %0, %%cr3" :: "r"(saved_cr3) : "memory");
         return -1;
 }

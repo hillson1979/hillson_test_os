@@ -64,11 +64,13 @@ static inline uint8_t uart_read_lsr(void) {
 /**
  * @brief 等待发送器就绪
  */
-static void uart_wait_transmit_ready(void) {
+static int uart_wait_transmit_ready(void) {
     // 等待 THRE (Transmitter Holding Register Empty) 位置位
-    while (!(uart_read_lsr() & UART_LSR_THRE)) {
+    for (unsigned int timeout = 0; timeout < 100000u; ++timeout) {
+        if (uart_read_lsr() & UART_LSR_THRE) return 1;
         __asm__ volatile("nop");
     }
+    return 0;
 }
 
 /**
@@ -120,7 +122,7 @@ int uart_init(void) {
  * @brief 发送一个字符
  */
 void uart_putc(char c) {
-    uart_wait_transmit_ready();
+    if (!uart_wait_transmit_ready()) return;
     uart_write_reg(UART_THR, (uint8_t)c);
 }
 

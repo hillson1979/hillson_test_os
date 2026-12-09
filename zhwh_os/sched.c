@@ -403,6 +403,12 @@ void schedule(void) {
 
     printf("[schedule] CPU%d: switch from task_%d to task_%d\n",
            cpu_id, prev->pid, next->pid);
+    printf("[schedule] prev ctx pid=%d esp=0x%x kstack=0x%x tf=0x%x user_stack=0x%x\n",
+           prev->pid, prev->esp, prev->kstack,
+           (uint32_t)prev->tf, prev->user_stack);
+    printf("[schedule] next ctx pid=%d esp=0x%x kstack=0x%x tf=0x%x user_stack=0x%x\n",
+           next->pid, next->esp, next->kstack,
+           (uint32_t)next->tf, next->user_stack);
 
     // ================================
     // 情况 2: 切换到用户任务 (非首次)
@@ -447,6 +453,9 @@ void schedule(void) {
         //   - 栈上有 next 的 trapframe
         //   - 返回到 interrupt_exit,恢复 trapframe 并 iret
         printf("[schedule] switch_to returned, continuing to interrupt_exit\n");
+        printf("[schedule] resumed pid=%d tf=0x%x\n",
+               current ? current->pid : -1,
+               current && current->tf ? (uint32_t)current->tf : 0);
         return;
     }
 

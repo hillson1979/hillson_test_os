@@ -77,6 +77,17 @@ void init_highmem_mapping(void) {
     printf("    Identity mapped: 0xC0000000 - 0xC07FFFFF (first 8MB)\n");
     printf("    Direct mapping:  0xC0800000+ (computed as KERNEL_VIRT_BASE + phys)\n");
 
+    /* Reserve page tables for the complete dynamic highmem window up front.
+     * Forked address spaces copy the kernel half of the page directory at
+     * creation time; pre-creating these PDEs prevents a later highmem
+     * allocation from introducing a kernel mapping visible only in CR3=kernel.
+     * The first PTE is a harmless placeholder and is replaced on demand. */
+    for (uint32_t off = 0; off < DYNAMIC_MAP_WINDOW_SIZE; off += 0x400000u)
+        map_4k_page(0, DYNAMIC_MAP_WINDOW_BASE + off, 0x3);
+    printf("Highmem window PDEs reserved: 0x%x-0x%x\n",
+           DYNAMIC_MAP_WINDOW_BASE,
+           DYNAMIC_MAP_WINDOW_BASE + DYNAMIC_MAP_WINDOW_SIZE - 1);
+
 }
 
 // 核心映射函数

@@ -101,6 +101,13 @@ task_t* do_fork(void) {
 
     // 2. 复制任务结构的基本字段
     child->pid = nextid++;
+    /* PID 0 is reserved for the idle task and must never be returned to a
+     * userspace fork caller.  Recover defensively if the allocator counter
+     * was reset/corrupted during early boot. */
+    if (child->pid == 0) {
+        child->pid = nextid++;
+        if (child->pid == 0) child->pid = 1;
+    }
     child->ppid = parent->pid;
     child->uid = parent->uid;
     child->gid = parent->gid;
@@ -413,6 +420,19 @@ task_t* do_fork(void) {
     printf("[do_fork] Child PID=%d created successfully, state=%d (PS_CREATED)\n", child->pid, child->state);
 
     // ⚠️⚠️⚠️ 恢复父进程的 CR3
+    /* Sync kernel-half mappings created for child task/kstack into the
+     * parent's private page directory before returning from fork. */
+    {
+        uint32_t *kernel_pd = (uint32_t *)phys_to_virt(kernel_page_directory_phys);
+        uint32_t *parent_pd = (uint32_t *)map_highmem_physical(
+            current_cr3 & ~0xFFFu, PAGE_SIZE, 0x3);
+        if (parent_pd) {
+            for (uint32_t i = 768; i < 1024; ++i)
+                parent_pd[i] = kernel_pd[i];
+        } else {
+            printf("[do_fork] WARNING: cannot sync parent kernel mappings\n");
+        }
+    }
     __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3));
     printf("[do_fork] Restored CR3: 0x%x -> 0x%x\n", kernel_cr3_value, current_cr3);
 

@@ -227,8 +227,13 @@ static int sys_write(uint32_t fd, const char *buf, uint32_t len) {
 
     // ???????????????
     extern void uart_putc(char c);
+    extern void console_write_char(char c);
     for (uint32_t i = 0; i < len; ++i) {
         uart_putc(buf[i]);
+        /* Keep user-program stdout available through /console.log as well.
+         * uart_putc() only reaches the serial port; desktop applications
+         * cannot read the serial stream from inside the guest. */
+        console_write_char(buf[i]);
     }
     return (int)len;
 }
@@ -583,6 +588,9 @@ void syscall_dispatch(struct trapframe *tf) {
             uint32_t len = arg3;
             struct file *file = (struct file*)fd;
 
+            if (len <= 4096)
+                printf("[syscall] SYS_READ enter fd=0x%x len=%u\n", fd, len);
+
             if (!file || !user_buf || len == 0) {
                 tf->eax = (len == 0) ? 0 : -1;
                 break;
@@ -603,6 +611,8 @@ void syscall_dispatch(struct trapframe *tf) {
                 ret = -1;
             kfree(kbuf);
             tf->eax = ret;
+            if (len <= 4096)
+                printf("[syscall] SYS_READ return fd=0x%x ret=%d\n", fd, ret);
             break;
         }
         case SYS_LSEEK: {

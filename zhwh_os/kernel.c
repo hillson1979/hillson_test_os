@@ -960,7 +960,10 @@ kernel_main(uint32_t mb_magic, uint32_t mb_info_addr)
                 extern int ramfs_create(struct inode*, const char*, int, struct dentry**);
                 if (ramfs_create(root, "console.log", 0644|S_IFREG, &cd) == 0 && cd) {
                     cd->d_inode->i_data = console_get_buf();
-                    cd->d_inode->i_size = 8192;
+                    /* Expose the current console snapshot size.  A fixed
+                     * size makes ramfs readers walk beyond the valid ring
+                     * buffer and can stall the desktop after a child exits. */
+                    cd->d_inode->i_size = console_get_len();
                     cd->d_inode->i_nlink = 99;
                     printf("[fs] Created /console.log\n");
                 }

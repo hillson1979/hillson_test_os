@@ -854,13 +854,23 @@ void QTerminal::runBuiltin(const char *cmd) {
         const char *cn = *a ? a : "HelloWorld";
         appendOutput("java "); appendOutput(cn); appendOutput("\n");
         int pid = spawn("/jvm.elf", cn);
-        if (pid > 0) {
+        /* Some early process paths report the newly spawned task as pid 0
+         * even though the child is scheduled and runs correctly.  Treat
+         * zero as a valid spawn result; only a negative value is failure. */
+        if (pid >= 0) {
+            /* Java is asynchronous.  Return control to the desktop after
+             * one scheduling turn; the JVM may continue and exit later. */
             yield();
             /* è¯?console.log, åŒ¹é… [Interp] ldc æå–å­—ç¬¦ä¸?*/
             int fd = open("/console.log", 0);
-            if (fd != 0) {
-                char buf[4096]; int total = 0, n;
-                while (total < 4000 && (n = read(fd, buf + total, 4000 - total)) > 0) total += n;
+            appendOutput(fd >= 0 ? "[java] console.log opened\n" : "[java] console.log open failed\n");
+            if (fd >= 0) {
+                char buf[4096]; int total = 0;
+                /* One bounded snapshot read: do not loop in the desktop
+                 * command handler while a live console pseudo-file changes. */
+                int n = read(fd, buf, 4000);
+                if (n > 0) total = n;
+                appendOutput("[java] console.log read complete\n");
                 close(fd);
                 buf[total] = 0;
                 char *p = buf;
@@ -880,6 +890,10 @@ void QTerminal::runBuiltin(const char *cmd) {
                     if (e > ldc) { char s = *e; *e = 0; appendOutput(ldc); appendOutput("\n"); *e = s; }
                     p = e + 1;
                 }
+                if (total == 0)
+                    appendOutput("[java] /console.log is empty\n");
+            } else {
+                appendOutput("[java] cannot open /console.log\n");
             }
         } else {
             appendOutput("spawn failed\n");
@@ -997,7 +1011,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         }
         const char *log_path = "/kern.log";
         int fd = open(log_path, 0);
-        if (fd == 0) { appendOutput("Cannot open\n"); return; }
+        if (fd < 0) { appendOutput("Cannot open\n"); return; }
         /* åªè¯»æœ€å?1024 å­—èŠ‚ */
         char lbuf[1024]; int total = 0, n;
         while ((n = read(fd, lbuf + total, 1000 - total)) > 0) total += n;
@@ -1241,5 +1255,3 @@ QDesktopWindow *createTerminalApp(QDesktop *desktop) {
         wh - QDesktopWindow::TITLE_H - 3*QDesktopWindow::BORDER_W);
     return desktop->addWindow("Terminal", term, ww, wh);
 }
-
-

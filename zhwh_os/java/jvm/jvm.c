@@ -187,7 +187,7 @@ jvm_class_t *jvm_load_class(const char *class_name) {
 
     /* 打开文件 */
     os_fd_t fd = os_file_open(path, 0);
-    if (fd == 0) {
+    if (fd < 0) {
         os_print("[JVM] Cannot open: ");
         os_print(path);
         os_print("\n");
