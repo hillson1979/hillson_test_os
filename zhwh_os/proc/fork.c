@@ -264,8 +264,9 @@ task_t* do_fork(void) {
 
     // 偏移子进程栈: 避免与父进程共享栈位置冲突
     // 父进程从 fork 返回后栈继续变化, 子进程需要独立栈区域
-    child->tf->esp -= 65536;
-    printf("[do_fork] Child stack offset 64KB: esp=0x%x\n", child->tf->esp);
+    /* fork preserves the user execution context.  Keep the inherited ESP;
+     * the private page directory and COW PTEs isolate later stack writes. */
+    printf("[do_fork] Child keeps inherited user ESP: 0x%x\n", child->tf->esp);
 
     printf("[do_fork] Trapframe copied: eip=0x%x, esp=0x%x\n",
            child->tf->eip, child->tf->esp);

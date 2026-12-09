@@ -311,6 +311,18 @@ void map_page(uint32_t pde_phys, uint32_t vaddr, uint32_t paddr, uint32_t flags)
     if (pde_phys != kernel_page_directory_phys && old_cr3 != kernel_page_directory_phys) {
         __asm__ volatile ("movl %0, %%cr3" :: "r"(kernel_page_directory_phys) : "memory");
         map_page_impl(pde_phys, vaddr, paddr, flags);
+
+        /* map_page_impl() may allocate a new kernel page-table PDE for the
+         * highmem window while the kernel CR3 is active.  A forked task has
+         * its own page directory, so copy the kernel half of the directory
+         * back into that target before restoring its CR3. */
+        uint32_t *kernel_pd = (uint32_t *)phys_to_virt(kernel_page_directory_phys);
+        uint32_t *target_pd = (uint32_t *)map_highmem_physical(
+            pde_phys & ~0xFFFu, PAGE_SIZE, 0x3);
+        if (target_pd) {
+            for (uint32_t i = 768; i < 1024; ++i)
+                target_pd[i] = kernel_pd[i];
+        }
         __asm__ volatile ("movl %0, %%cr3" :: "r"(old_cr3) : "memory");
         return;
     }

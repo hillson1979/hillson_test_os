@@ -15,6 +15,7 @@ cp kernel.bin iso/boot/
 [ -f test/longrun/longrun.elf ] && cp test/longrun/longrun.elf iso/boot/
 
 [ -f hillsonOs_desktop/desktop.elf ] && cp hillsonOs_desktop/desktop.elf iso/boot/
+[ -f java/jvm.elf ] && cp java/jvm.elf iso/boot/
 [ -f opengl/gl_test.elf ] && cp opengl/gl_test.elf iso/boot/
 [ -f Minecraft/mc.elf ] && cp Minecraft/mc.elf iso/boot/
 
@@ -29,14 +30,14 @@ terminal_output gfxterm
 
 menuentry "HillsonOS Desktop" {
     multiboot2 /boot/kernel.bin
-    module2 /boot/desktop.elf
-    
+    module2 /boot/desktop.elf desktop.elf
+    module2 /boot/jvm.elf jvm.elf
     boot
 }
 
 menuentry "HillsonOS 72-hour network stability test" {
     multiboot2 /boot/kernel.bin
-    module2 /boot/longrun.elf
+    module2 /boot/longrun.elf longrun.elf
     boot
 }
 

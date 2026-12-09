@@ -11,10 +11,80 @@
 #include "string.h"
 #include "printf.h"
 #include "kmalloc.h"
+#include "page.h"
 
 extern task_t *current_task[];
 extern uint32_t kernel_page_directory_phys;
 extern void map_page(uint32_t pde_phys, uint32_t vaddr, uint32_t paddr, uint32_t flags);
+
+/* Copy a bounded string from the calling task's address space.  During
+ * execve the active CR3 is the child's private page directory, not the
+ * kernel's boot page directory. */
+static int copy_exec_path(char *dst, uint32_t dst_size, const char *src,
+                          uint32_t user_pd_phys)
+{
+    if (!dst || dst_size == 0 || !src || user_pd_phys == 0)
+        return -1;
+
+    uint32_t src_addr = (uint32_t)src;
+    if (src_addr >= 0xC0000000u) {
+        for (uint32_t i = 0; i < dst_size; ++i) {
+            dst[i] = ((const char *)src_addr)[i];
+            if (dst[i] == '\0') return 0;
+        }
+        dst[dst_size - 1] = '\0';
+        return -1;
+    }
+
+    uint32_t *pd = (uint32_t *)map_highmem_physical(
+        user_pd_phys & ~0xFFFu, PAGE_SIZE, 0);
+    if (!pd) {
+        printf("[execv] Cannot map caller page directory 0x%x\n", user_pd_phys);
+        return -1;
+    }
+
+    uint32_t copied = 0;
+    while (copied < dst_size) {
+        uint32_t addr = src_addr + copied;
+        if (addr < src_addr || addr >= 0xC0000000u) break;
+
+        uint32_t pde = pd[(addr >> 22) & 0x3FFu];
+        if (!(pde & PAGE_PRESENT) || !(pde & PAGE_USER)) {
+            printf("[execv] Invalid user path PDE at 0x%x: 0x%x\n", addr, pde);
+            break;
+        }
+        uint32_t *pt = (uint32_t *)map_highmem_physical(
+            pde & ~0xFFFu, PAGE_SIZE, 0);
+        if (!pt) {
+            printf("[execv] Cannot map path page table for 0x%x\n", addr);
+            break;
+        }
+
+        uint32_t pte = pt[(addr >> 12) & 0x3FFu];
+        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER)) {
+            printf("[execv] Invalid user path PTE at 0x%x: 0x%x\n", addr, pte);
+            break;
+        }
+        const char *page = (const char *)map_highmem_physical(
+            pte & ~0xFFFu, PAGE_SIZE, 0);
+        if (!page) {
+            printf("[execv] Cannot map user path page for 0x%x\n", addr);
+            break;
+        }
+
+        uint32_t offset = addr & 0xFFFu;
+        uint32_t chunk = PAGE_SIZE - offset;
+        if (chunk > dst_size - copied) chunk = dst_size - copied;
+        for (uint32_t j = 0; j < chunk; ++j) {
+            dst[copied++] = page[offset + j];
+            if (dst[copied - 1] == '\0') return 0;
+        }
+    }
+
+    dst[dst_size - 1] = '\0';
+    printf("[execv] User path at 0x%x is unmapped or not NUL-terminated\n", src_addr);
+    return -1;
+}
 
 
 int do_execv(const char *path, struct trapframe *tf)
@@ -22,38 +92,14 @@ int do_execv(const char *path, struct trapframe *tf)
         // execv(path, argv) ????????????ELF ?????????
         printf("[execv] path=0x%x\n", (uint32_t)path);
 
-        // ---- 1. ???????????????????????????----
+        // ---- 1. Copy path from the caller's private address space ----
         char kpath[256];
-        {
-            uint32_t str_virt = (uint32_t)path;
-            if (str_virt >= 0xC0000000) {
-                int i = 0;
-                while (i < 255 && path[i]) kpath[i] = path[i], i++;
-                kpath[i] = '\0';
-            } else {
-                uint32_t *pd_virt = (uint32_t*)phys_to_virt(kernel_page_directory_phys);
-                uint32_t pd_idx = (str_virt >> 22) & 0x3FF;
-                uint32_t pt_idx = (str_virt >> 12) & 0x3FF;
-                uint32_t page_off = str_virt & 0xFFF;
-                uint32_t pde_entry = pd_virt[pd_idx];
-
-                if (!(pde_entry & 0x1)) { return -1; }
-                uint32_t pt_phys = pde_entry & ~0xFFF;
-                uint32_t *pt_virt = (uint32_t*)map_highmem_physical(pt_phys, 4096, 0);
-                if (!pt_virt) { return -1; }
-                uint32_t pte = pt_virt[pt_idx];
-                if (!(pte & 0x1)) { return -1; }
-                uint32_t phys_page = pte & ~0xFFF;
-                uint8_t *user_page = (uint8_t*)map_highmem_physical(phys_page, 4096, 0);
-                if (!user_page) { return -1; }
-                int i;
-                for (i = 0; i < 255; i++) {
-                    kpath[i] = user_page[page_off + i];
-                    if (!kpath[i]) break;
-                }
-                kpath[i] = '\0';
-            }
-        }
+        task_t *caller = current_task[logical_cpu_id()];
+        uint32_t caller_pd = caller && caller->cr3
+                           ? (uint32_t)caller->cr3
+                           : kernel_page_directory_phys;
+        if (copy_exec_path(kpath, sizeof(kpath), path, caller_pd) < 0)
+            return -1;
         printf("[execv] path='%s'\n", kpath);
 
         // ---- 2. ?????????????????????ELF ?????? ----

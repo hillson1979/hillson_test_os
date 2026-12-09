@@ -7,6 +7,7 @@
 #include "printf.h"
 #include "vga.h"
 #include "page.h"
+#include "highmem_mapping.h"
 
 #include "sched.h"
 #include "task.h"
@@ -240,7 +241,10 @@ static int handle_cow_fault(uint32_t fault_va, uint32_t err) {
 
     // èŽ·å–å½“å‰é¡µç›®å½?
     // âš ï¸ CR3 çš„ä½Ž 12 ä½æ˜¯æ ‡å¿—ä½ï¼Œéœ€è¦æ¸…é™¤æ‰èƒ½å¾—åˆ°ç‰©ç†åœ°å€
-    uint32_t *pd = (uint32_t *)phys_to_virt((uint32_t)cur->cr3 & ~0xFFF);
+    uint32_t pd_phys = (uint32_t)cur->cr3 & ~0xFFFu;
+    uint32_t *pd = (uint32_t *)map_highmem_physical(pd_phys, PAGE_SIZE, 0x3);
+    if (!pd)
+        return 0;
 
     uint32_t pdi = fault_va >> 22;
     uint32_t pti = (fault_va >> 12) & 0x3FF;
@@ -250,7 +254,10 @@ static int handle_cow_fault(uint32_t fault_va, uint32_t err) {
         return 0;  // é¡µè¡¨ä¸å­˜åœ?
 
     // èŽ·å–é¡µè¡¨
-    uint32_t *pt = (uint32_t *)phys_to_virt(pd[pdi] & ~0xFFF);
+    uint32_t pt_phys = pd[pdi] & ~0xFFFu;
+    uint32_t *pt = (uint32_t *)map_highmem_physical(pt_phys, PAGE_SIZE, 0x3);
+    if (!pt)
+        return 0;
     uint32_t pte = pt[pti];
 
     // å¦‚æžœå·²ç»å¯å†™ï¼Œé‚£ä¸æ˜¯ COW
@@ -275,7 +282,11 @@ static int handle_cow_fault(uint32_t fault_va, uint32_t err) {
     }
 
     // æ‹·è´åŽŸé¡µé¢å†…å®?
-    memcpy(phys_to_virt(new_phys), phys_to_virt(old_phys), PGSIZE);
+    void *new_page = map_highmem_physical(new_phys, PGSIZE, 0x3);
+    void *old_page = map_highmem_physical(old_phys, PGSIZE, 0x3);
+    if (!new_page || !old_page)
+        return 0;
+    memcpy(new_page, old_page, PGSIZE);
 
     // æ›´æ–° PTEï¼šæŒ‡å‘æ–°é¡?+ å¯å†™
     pt[pti] = new_phys | 0x7;  // PRESENT | WRITABLE | USER
