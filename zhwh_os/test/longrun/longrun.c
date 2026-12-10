@@ -87,6 +87,9 @@ int main(int argc, char **argv)
                                     sizeof(packet));
         if (sent_len < 0) {
             ++errors;
+            printf("longrun: UDP send failed; initialize the network interface first\n");
+            printf("longrun: aborting instead of running the requested duration\n");
+            return 3;
         } else {
             ++sent;
             int got = -1;
@@ -101,15 +104,21 @@ int main(int argc, char **argv)
             }
             if (got < 20) {
                 ++errors;
+                printf("longrun: no UDP reply; check network and Windows server\n");
+                printf("longrun: aborting instead of running the requested duration\n");
+                return 4;
             } else {
                 struct longrun_packet *ack = (struct longrun_packet *)reply;
                 if (ack->magic != ACK_MAGIC || ack->sequence != sequence ||
                     ack->payload_len != PAYLOAD_BYTES ||
                     ack->checksum != packet.checksum ||
-                    checksum32(ack->payload, PAYLOAD_BYTES) != ack->checksum)
+                    checksum32(ack->payload, PAYLOAD_BYTES) != ack->checksum) {
                     ++errors;
-                else
+                    printf("longrun: invalid UDP reply; aborting test\n");
+                    return 5;
+                } else {
                     ++received;
+                }
             }
         }
 
