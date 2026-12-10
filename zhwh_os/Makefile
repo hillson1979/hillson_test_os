@@ -214,6 +214,10 @@ net/wifi/firmware/atheros/fw-5.o:
 	$(AS) $(ASFLAGS) -c $< -o $@
 	@echo "Assembled: $<"
 
+# task_impl.s includes generated structure offsets.  Make this an explicit
+# prerequisite so clean parallel builds generate the file before assembling it.
+task_impl.o: $(OFFSET_HEADER)
+
 clean:
 	+$(MAKE) -C hillsonOs_desktop clean
 	+$(MAKE) -C opengl clean

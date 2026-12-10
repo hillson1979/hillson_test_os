@@ -82,6 +82,8 @@ struct task_t {
     struct llist_header *sched_node;
     struct haybed sleep;
     struct task_mm* mm;
+    struct thread_group* thread_group;
+    struct task_t* group_leader;
     struct task_t* prev;
     struct task_t* next;
     activity_callback_t check_idle;
@@ -92,9 +94,11 @@ struct task_t {
     struct trapframe *tf;
     uint32_t task_total_count;
     uint32_t *pde;
+    uint32_t user_brk;
     uint32_t *kstack;
     uint32_t iret_frame[5];
     int tty_id;
+    struct llist_header sched_node_storage;
 };
 
 int main() {

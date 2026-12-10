@@ -613,8 +613,8 @@ void syscall_dispatch(struct trapframe *tf) {
                 //   printf ES 
                 // printf("[fork] Parent PID=%d, Child PID=%d\n", current_task[logical_cpu_id()]->pid, child->pid);
             } else {
-                //  0
-                tf->eax = 0;
+                // A failed fork must not look like the child's return value.
+                tf->eax = (uint32_t)-1;
             }
             break;
         }

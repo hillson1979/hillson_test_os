@@ -32,9 +32,9 @@
 .set TASK_IFRAME, 164
 .set TASK_TOTAL_COUNT, 168
 .set TASK_PDE, 172
-.set TASK_KSTACK, 176
-.set TASK_IRET_FRAME, 180
-.set TASK_TTY_ID, 200
+.set TASK_KSTACK, 180
+.set TASK_IRET_FRAME, 184
+.set TASK_TTY_ID, 204
 
 # Structure size info
-.set TASK_T_SIZE, 204
+.set TASK_T_SIZE, 216

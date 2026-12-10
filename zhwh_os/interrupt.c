@@ -88,6 +88,20 @@ extern int need_resched;
 // å¤–éƒ¨å£°æ˜Ždo_exitå‡½æ•°
 extern void do_exit(int code);
 
+static void stop_on_kernel_exception(struct trapframe *tf, const char *name)
+{
+    char line1[48], line2[48], line3[48];
+    extern int snprintf(char *, unsigned int, const char *, ...);
+    extern void vga_panic_screen(const char *, const char *, const char *, const char *);
+
+    __asm__ volatile("cli");
+    snprintf(line1, sizeof(line1), "vector=%u err=0x%x", tf->trapno, tf->err);
+    snprintf(line2, sizeof(line2), "EIP=0x%x CS=0x%x", tf->eip, tf->cs);
+    snprintf(line3, sizeof(line3), "ESP=0x%x EFLAGS=0x%x", tf->esp, tf->eflags);
+    vga_panic_screen(name, line1, line2, line3);
+    for (;;) __asm__ volatile("cli; hlt");
+}
+
 // å¤„ç†é™¤é›¶é”™è¯¯ (trapno=0)
 void handle_divide_error(struct trapframe *tf) {
     extern task_t *current_task[];
@@ -185,7 +199,7 @@ static int sys_block(struct trapframe *tf) {
     current->state = PS_BLOCKED;
 
     // 4. å°†è¿›ç¨‹ä»Žå°±ç»ªé˜Ÿåˆ—ç§»é™¤ï¼ˆå…³é”®ï¼šå¦åˆ™è°ƒåº¦å™¨ä»ä¼šé€‰ä¸­ï¼?
-    llist_delete(&current->sched_node);
+            llist_delete(current->sched_node);
 
     // 5. å¼€ä¸­æ–­å¹¶è§¦å‘è°ƒåº?
     sti();
@@ -502,7 +516,10 @@ void do_irq_handler(struct trapframe *tf) {
     switch (tf->trapno) {
         case 0:  // é™¤æ³•é”™è¯¯
             // âš ï¸ ç§»é™¤æ‰€æœ‰printfè°ƒè¯•,é¿å…printfä¸­çš„é™¤æ³•å¯¼è‡´äºŒæ¬¡å¼‚å¸¸
-            handle_divide_error(tf);
+            if ((tf->cs & 3) == 3)
+                handle_divide_error(tf);
+            else
+                stop_on_kernel_exception(tf, "DIVIDE ERROR");
             break;
         case 8:  // DOUBLE FAULT
             {
@@ -510,13 +527,13 @@ void do_irq_handler(struct trapframe *tf) {
                 char line2[48];
                 char line3[48];
                 extern int snprintf(char *, unsigned int, const char *, ...);
-                printf("\n\nDOUBLE FAULT - System will restart!\n");
+                /* Keep the visible fault report on screen and never return. */
                 snprintf(line1, sizeof(line1), "EIP: 0x%x", tf->eip);
                 snprintf(line2, sizeof(line2), "ESP: 0x%x", tf->esp);
                 snprintf(line3, sizeof(line3), "ERR: 0x%x", tf->err != 0xDEADBEEF ? tf->err : 0);
                 vga_panic_screen("DOUBLE FAULT", line1, line2, line3);
                 asm volatile("cli; hlt");
-                break;
+                for (;;) asm volatile("cli; hlt");
             }
         case 5:  // BOUNDå¼‚å¸¸ - æš‚æ—¶ä¸å¤„ç†ï¼Œç›´æŽ¥ç»ˆæ­¢ä»»åŠ¡
             // âš ï¸ BOUNDå¼‚å¸¸å¯èƒ½æ˜¯ä¼ªè£…çš„é¡µé”™è¯¯ï¼Œç›´æŽ¥ç»ˆæ­¢
@@ -531,8 +548,7 @@ void do_irq_handler(struct trapframe *tf) {
                     do_exit(-1);
                 } else {
                     // å†…æ ¸ä»»åŠ¡ï¼Œä¸åº”è¯¥å‘ç”Ÿ
-                    printf("[BOUND] Kernel task BOUND exception, halting\n");
-                    while(1) __asm__ volatile("hlt");
+                    stop_on_kernel_exception(tf, "BOUND RANGE EXCEPTION");
                 }
             }
             break;
@@ -601,9 +617,6 @@ void do_irq_handler(struct trapframe *tf) {
             break;
         }
         case 13: { // GP Fault - æ‰“å°è°ƒè¯•ä¿¡æ¯
-            extern uint32_t readcr2(void);
-            uint32_t cr2 = readcr2();
-
             // âš ï¸âš ï¸âš ï¸ æš‚æ—¶ç¦ç”¨ GP Fault è°ƒè¯•æ‰“å°ï¼?
             // printf("\n=== GP Fault ===\n");
             // printf("EIP=0x%x CS=0x%x\n", tf->eip, tf->cs);
@@ -616,16 +629,16 @@ void do_irq_handler(struct trapframe *tf) {
             // ... (æ‰€æœ‰å…¶ä»?printf)
 
             // åœæ­¢ç³»ç»Ÿ,é¿å…æ— é™å¾ªçŽ¯
-            while(1) {
-                __asm__ volatile("hlt");
-            }
-            break;
+            stop_on_kernel_exception(tf, "GENERAL PROTECTION FAULT");
         }
         case T_IRQ0 + 9:
         case T_IRQ0 + 10:
             lapiceoi();
             break;
         default:
+            if (tf->trapno < 32) {
+                stop_on_kernel_exception(tf, "UNHANDLED CPU EXCEPTION");
+            }
             // æ•èŽ·æ‰€æœ‰æœªå¤„ç†çš„å¼‚å¸?
             // âš ï¸âš ï¸âš ï¸ ä¸èƒ½åœ¨ä¸­æ–­å¤„ç†ç¨‹åºä¸­ä½¿ç”¨ printfï¼?
             // printf ä¼šç ´åæ®µå¯„å­˜å™¨ï¼Œå¯¼è‡´ç³»ç»Ÿå´©æºƒ

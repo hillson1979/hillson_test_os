@@ -60,7 +60,12 @@ uint32_t* pd_user;
 task_t* current_task[MAX_CPUS] = { NULL };
 
 task_t* task_list[MAX_CPUS] = { NULL };
-task_t* combined_task_list = NULL;
+task_t* combined_task_list = NULL;
+
+struct llist_header sched_root_head = { &sched_root_head, &sched_root_head };
+struct llist_header sched_sleep_head = { &sched_sleep_head, &sched_sleep_head };
+struct llist_header *sched_root = &sched_root_head;
+struct llist_header *sched_sleep = &sched_sleep_head;
 
 //spinlock_t task_lock[MAX_CPUS] = { 0 };
 
@@ -208,10 +213,12 @@ start_task(struct task_t* th, task_entry_callback_t entry) {
     //llist_append(sched_root->sched_node, th->sched_node);
 
     // 使用 llist_append 管理 sched_node 链表
-    if (sched_root) {
+    if (sched_root && th->sched_node &&
+        th->sched_node->next == th->sched_node &&
+        th->sched_node->prev == th->sched_node) {
         llist_append(sched_root, th->sched_node);
     } else {
-        sched_root = th->sched_node;
+        /* sched_root is a permanent sentinel initialized in this file. */
     }
 
     // 关键修复：手动设置 next/prev 指针构建双向链表

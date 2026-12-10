@@ -124,9 +124,11 @@ struct task_t {
     struct trapframe *tf;
     uint32_t task_total_count;
     uint32_t *pde;
+    uint32_t user_brk;
     uint32_t *kstack;
     uint32_t iret_frame[5];
     int                     tty_id;
+    struct llist_header sched_node_storage;
 };
 
 // 内联汇编实现 write 系统调用

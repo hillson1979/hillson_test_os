@@ -219,10 +219,10 @@ void no_preemption(void)
 // 获取链表中的第一个任务
 static struct task_t* get_first_task(void)
 {
-    if (sched_root->next == &sched_root) {  // 空链表
+    if (sched_root->next == sched_root) {  // 空链表
         return NULL;
     }
-    return list_entry(sched_root->next, task_t, sched_node);
+    return list_entry(sched_root->next, task_t, sched_node_storage);
 }
 
 

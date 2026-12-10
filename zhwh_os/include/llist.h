@@ -7,7 +7,9 @@ struct llist_header {
 };
 
 typedef struct llist_header llist_header_t;
-static struct llist_header *sched_root, *sched_sleep;
+/* Shared scheduler list heads; definitions live in task.c. */
+extern struct llist_header *sched_root;
+extern struct llist_header *sched_sleep;
 static inline void
 __llist_add(struct llist_header* elem,
             struct llist_header* prev,

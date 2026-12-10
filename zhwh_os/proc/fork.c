@@ -423,23 +423,10 @@ task_t* do_fork(void) {
     task_total_count++;
 
     // 初始化睡眠和调度节点
-    extern int llist_empty(struct llist_header *list);
-    extern void llist_init_head(struct llist_header *node);
-    extern void llist_append(struct llist_header *head, struct llist_header *node);
-
     llist_init_head(&child->sleep.sleepers);
-    if (llist_empty(&sched_sleep)) {
-        llist_append(&sched_sleep, &child->sleep.sleepers);
-    }
-
-    llist_init_head(&child->sched_node);
-    if (llist_empty(&sched_root)) {
-        llist_append(&sched_root, &child->sched_node);
-        child->sched_node->next = &sched_root;
-    } else {
-        llist_append(&sched_root, &child->sched_node);
-        child->sched_node->next = &sched_root;
-    }
+    llist_init_head(&child->sched_node_storage);
+    child->sched_node = &child->sched_node_storage;
+    llist_append(sched_root, child->sched_node);
 
     // ⚠️⚠️⚠️ 关键修复：fork 创建的子进程保持 PS_CREATED 状态！
     // 原因：子进程第一次被调度时，必须走 task_to_user_mode_with_task 路径，
@@ -457,6 +444,11 @@ task_t* do_fork(void) {
     // 保持第 650 行设置的 PS_CREATED 状态，不要覆盖！
     // child->state 已经是 PS_CREATED（第 650 行）
 
+    if (child->pid == 0 || child->state != PS_CREATED) {
+        printf("[do_fork] ERROR: child corrupted before return: pid=%u state=%d expected_state=%d\n",
+               child->pid, child->state, PS_CREATED);
+        return NULL;
+    }
     printf("[do_fork] Child PID=%d created successfully, state=%d (PS_CREATED)\n", child->pid, child->state);
 
     // ⚠️⚠️⚠️ 恢复父进程的 CR3

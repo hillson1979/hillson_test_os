@@ -132,7 +132,7 @@ typedef struct task_t {
 	uint32_t                entry;
         uint32_t                time_slice;
         uint64_t                vruntime;
-        struct llist_header *sched_node;  // 调度链表节点
+        struct llist_header *sched_node;
         struct haybed sleep;
         struct task_mm* mm;
         struct thread_group *thread_group;
@@ -158,6 +158,7 @@ typedef struct task_t {
         // 布局：[eip][cs][eflags][esp][ss]
         uint32_t iret_frame[5];
         int                     tty_id;
+        struct llist_header sched_node_storage;
 } task_t;
 
 

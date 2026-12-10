@@ -424,17 +424,8 @@ task_t* task_load(const char* fullpath, pid_t parent_pid, bool with_ustack)
 	//release(&task_lock[newtask->cpu]);
 
         llist_init_head(&newtask->sleep.sleepers);
-        if (llist_empty(&sched_sleep)) {
-            llist_append(&sched_sleep, &newtask->sleep.sleepers);
-        }
-        llist_init_head(&newtask->sched_node);
-
-        if (llist_empty(&sched_root)) {
-            llist_append(&sched_root, &newtask->sched_node);
-            newtask->sched_node->next=&sched_root;
-        }else{
-            llist_append(&sched_root, &newtask->sched_node);
-            newtask->sched_node->next=&sched_root;
-        }
+        llist_init_head(&newtask->sched_node_storage);
+        newtask->sched_node = &newtask->sched_node_storage;
+        llist_append(sched_root, newtask->sched_node);
 	return newtask;
 }
