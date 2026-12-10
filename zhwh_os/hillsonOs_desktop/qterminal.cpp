@@ -921,14 +921,40 @@ void QTerminal::runBuiltin(const char *cmd) {
                                     "Exec log save failed: no output or USB disk not ready.\n");
             return;
         }
-        if (!*a) { appendOutput("Usage: exec <path>\n"); return; }
+        if (!*a) { appendOutput("Usage: exec <path> [args...]\n"); return; }
+        /* Tokenize a bounded command line into the standard execv argv[]
+         * layout. Quotes are not supported; longrun uses simple tokens. */
+        char exec_args[8][128];
+        char *exec_argv[9];
+        int exec_argc = 0;
+        const char *scan = a;
+        while (*scan) {
+            while (*scan == ' ' || *scan == '\t') scan++;
+            if (!*scan) break;
+            if (exec_argc == 8) {
+                appendOutput("exec: too many arguments (maximum 8)\n");
+                return;
+            }
+            int n = 0;
+            while (*scan && *scan != ' ' && *scan != '\t') {
+                if (n >= 127) {
+                    appendOutput("exec: argument too long (maximum 127 chars)\n");
+                    return;
+                }
+                exec_args[exec_argc][n++] = *scan++;
+            }
+            exec_args[exec_argc][n] = 0;
+            exec_argv[exec_argc] = exec_args[exec_argc];
+            exec_argc++;
+        }
+        exec_argv[exec_argc] = 0;
         /* fork+exec（对标 Linux）：子进程独立地址空间加载新程序，
          * 父进程轮询子进程状态直到退出（对标 waitpid 的轮询版）。
          * 终端事件循环阻塞在等待里，屏幕由子程序独占，体验同 spawn。 */
         if (m_ttyId >= 0) (void)tty_bind(m_ttyId);
         int pid = fork();
         if (pid == 0) {
-            execv(a, (char *const *)0);
+            execv(exec_args[0], exec_argv);
             exit(1);  /* execv 失败，子进程退出 */
         }
         if (pid < 0) { appendOutput("fork failed\n"); return; }

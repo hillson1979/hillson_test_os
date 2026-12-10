@@ -86,8 +86,36 @@ static int copy_exec_path(char *dst, uint32_t dst_size, const char *src,
     return -1;
 }
 
+static int copy_exec_user_word(uint32_t *out, uint32_t src_addr,
+                               uint32_t user_pd_phys)
+{
+    if (!out || src_addr >= 0xC0000000u || user_pd_phys == 0) return -1;
+    uint32_t *pd = (uint32_t *)map_highmem_physical(
+        user_pd_phys & ~0xFFFu, PAGE_SIZE, 0);
+    if (!pd) return -1;
+    uint32_t copied = 0;
+    while (copied < sizeof(*out)) {
+        uint32_t addr = src_addr + copied;
+        if (addr < src_addr || addr >= 0xC0000000u) return -1;
+        uint32_t pde = pd[(addr >> 22) & 0x3FFu];
+        if (!(pde & PAGE_PRESENT) || !(pde & PAGE_USER)) return -1;
+        uint32_t *pt = (uint32_t *)map_highmem_physical(
+            pde & ~0xFFFu, PAGE_SIZE, 0);
+        if (!pt) return -1;
+        uint32_t pte = pt[(addr >> 12) & 0x3FFu];
+        if (!(pte & PAGE_PRESENT) || !(pte & PAGE_USER)) return -1;
+        const uint8_t *page = (const uint8_t *)map_highmem_physical(
+            pte & ~0xFFFu, PAGE_SIZE, 0);
+        if (!page) return -1;
+        uint32_t chunk = PAGE_SIZE - (addr & 0xFFFu);
+        if (chunk > sizeof(*out) - copied) chunk = sizeof(*out) - copied;
+        memcpy((uint8_t *)out + copied, page + (addr & 0xFFFu), chunk);
+        copied += chunk;
+    }
+    return 0;
+}
 
-int do_execv(const char *path, struct trapframe *tf)
+int do_execv(const char *path, char *const user_argv[], struct trapframe *tf)
 {
         if (!tf) return -1;
         uint32_t saved_cr3;
@@ -104,6 +132,43 @@ int do_execv(const char *path, struct trapframe *tf)
         if (copy_exec_path(kpath, sizeof(kpath), path, caller_pd) < 0)
             return -1;
         printf("[execv] path='%s'\n", kpath);
+
+        /* Keep a small, explicit argv bound for this kernel's fixed user
+         * stack. A supplied argv follows the usual execv convention. */
+        char arg_data[8][128];
+        int argc = 0;
+        uint32_t argv_addr = (uint32_t)user_argv;
+        if (argv_addr && argv_addr < 0xC0000000u) {
+            for (int i = 0; i < 8; ++i) {
+                uint32_t arg_addr = 0;
+                if (copy_exec_user_word(&arg_addr, argv_addr + i * 4u,
+                                        caller_pd) < 0) {
+                    printf("[execv] Invalid argv pointer array\n");
+                    return -1;
+                }
+                if (!arg_addr) break;
+                if (arg_addr >= 0xC0000000u ||
+                    copy_exec_path(arg_data[argc], sizeof(arg_data[argc]),
+                                   (const char *)arg_addr, caller_pd) < 0) {
+                    printf("[execv] Invalid or oversized argv[%d]\n", i);
+                    return -1;
+                }
+                argc++;
+                if (i == 7) {
+                    uint32_t extra = 0;
+                    if (copy_exec_user_word(&extra, argv_addr + 8u * 4u,
+                                            caller_pd) < 0 || extra != 0) {
+                        printf("[execv] Too many arguments (maximum 8)\n");
+                        return -1;
+                    }
+                }
+            }
+        }
+        if (argc == 0) {
+            strncpy(arg_data[0], kpath, sizeof(arg_data[0]) - 1);
+            arg_data[0][sizeof(arg_data[0]) - 1] = 0;
+            argc = 1;
+        }
 
         // ---- 2. ?????????????????????ELF ?????? ----
         struct file *fp = filp_open(kpath, 0);
@@ -226,12 +291,41 @@ int do_execv(const char *path, struct trapframe *tf)
 
         // ---- 5. ???????????????(129 ??? 0xBFF7F000 - 0xBFFFFFFF) ---- (129 ??? 0xBFF7F000 - 0xBFFFFFFF) ----
         {
+            uint32_t top_stack_phys = 0;
             for (int i = 0; i < 129; i++) {
                 uint32_t sp = pmm_alloc_page();
                 if (!sp) { kfree(elf_buf); goto execv_done; }
                 uint32_t sva = 0xC0000000 - (i + 1) * 4096;
+                if (i == 0) top_stack_phys = sp;
                 map_page(map_target_pd, sva, sp, 0x007);
             }
+            uint8_t *stack_page = (uint8_t *)map_highmem_physical(
+                top_stack_phys, PAGE_SIZE, 0x3);
+            if (!stack_page) { kfree(elf_buf); goto execv_done; }
+            uint32_t cursor = PAGE_SIZE;
+            uint32_t user_argv_va[8];
+            for (int i = argc - 1; i >= 0; --i) {
+                uint32_t len = 0;
+                while (len < sizeof(arg_data[i]) && arg_data[i][len]) len++;
+                if (cursor < len + 1) { kfree(elf_buf); goto execv_done; }
+                cursor -= len + 1;
+                memcpy(stack_page + cursor, arg_data[i], len + 1);
+                user_argv_va[i] = 0xBFFFF000u + cursor;
+            }
+            cursor &= ~3u;
+            uint32_t vector_bytes = (uint32_t)(argc + 1) * sizeof(uint32_t);
+            if (cursor < vector_bytes + 12u) { kfree(elf_buf); goto execv_done; }
+            cursor -= vector_bytes;
+            uint32_t argv_va = 0xBFFFF000u + cursor;
+            uint32_t *argv_words = (uint32_t *)(stack_page + cursor);
+            for (int i = 0; i < argc; ++i) argv_words[i] = user_argv_va[i];
+            argv_words[argc] = 0;
+            uint32_t frame_va = argv_va - 12u;
+            uint32_t *frame = (uint32_t *)(stack_page + cursor - 12u);
+            frame[0] = 0;
+            frame[1] = (uint32_t)argc;
+            frame[2] = argv_va;
+            if (tf) tf->esp = frame_va;
             printf("[execv] Stack mapped\n");
         }
 
@@ -245,7 +339,6 @@ int do_execv(const char *path, struct trapframe *tf)
             tf->gs      = 0x23;
             tf->ss      = 0x23;
             tf->eflags  = 0x00000202;
-            tf->esp     = 0xC0000000 - 64;
             tf->ebp     = 0;
             tf->eax     = 0;
 

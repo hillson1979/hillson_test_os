@@ -209,7 +209,7 @@ __attribute__((noinline)) void task_to_user_mode_with_task_wrapper(struct task_t
 
 void ok_here();
 void do_exit(int code);task_t* do_fork(void);
-int do_execv(const char *path, struct trapframe *tf);
+int do_execv(const char *path, char *const argv[], struct trapframe *tf);
 int do_spawn(const char *path, const char *arg, struct trapframe *tf);
 int do_task_state(pid_t pid);
 

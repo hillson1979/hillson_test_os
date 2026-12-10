@@ -1195,7 +1195,7 @@ void syscall_dispatch(struct trapframe *tf) {
         }
         case SYS_EXECV: {
             // execv(path, argv) - 加载并执行 ELF 程序（实现见 proc/exec.c）
-            tf->eax = do_execv((const char *)arg1, tf);
+            tf->eax = do_execv((const char *)arg1, (char *const *)arg2, tf);
             break;
         }
         case SYS_SPAWN: {
