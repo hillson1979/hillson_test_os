@@ -266,6 +266,7 @@ static int sys_write(uint32_t fd, const char *buf, uint32_t len) {
 #define SYS_EXEC_LOG_SAVE 101
 #define SYS_LS_DISK 79  // list local disk directory
 #define SYS_TASK_STATE 97  // 查询任务状态（父进程等待子进程退出）
+#define SYS_TASK_CANCEL 102
 
 void syscall_dispatch(struct trapframe *tf) {
      
@@ -370,6 +371,9 @@ void syscall_dispatch(struct trapframe *tf) {
             // 查询任务状态，父进程等待子进程退出时轮询用（对标 waitpid 的最小实现）
             tf->eax = do_task_state((pid_t)arg1);
             break;
+        case SYS_TASK_CANCEL:
+            tf->eax = do_task_cancel((pid_t)arg1);
+            break;
         case SYS_TTY_CREATE:
             tf->eax = tty_create_for_current();
             break;
@@ -406,6 +410,15 @@ void syscall_dispatch(struct trapframe *tf) {
              * desktop's event loop enter xHCI/WiFi work on its syscall stack;
              * after a scan, one blocked poll freezes both keyboard and mouse. */
             extern int need_resched;
+            extern task_t *current_task[];
+            task_t *yielding = current_task[logical_cpu_id()];
+            if (yielding && (yielding->pending_signals & (1u << 14))) {
+                yielding->pending_signals &= ~(1u << 14);
+                yielding->has_signal = yielding->pending_signals != 0;
+                tf->eax = 0;
+                do_exit(143);
+                break;
+            }
             need_resched = 1;
             tf->eax = 0;
             break;
@@ -2310,16 +2323,39 @@ void syscall_dispatch(struct trapframe *tf) {
             break;
         }
         case SYS_NET_BIND: {
-            // SYS_NET_BIND (52): ?????? UDP ??????
-            // ??????: ebx = ??????????????????????????????
-            // ??????: eax = 0 ??????, -1 ??????
+            uint32_t requested_port = tf->ebx;
+            if (requested_port > 65535u) {
+                printf("[net] UDP bind failed: invalid port %u\n", requested_port);
+                tf->eax = -1;
+                break;
+            }
 
-            uint16_t port = (uint16_t)tf->ebx;
-            printf("[syscall] SYS_NET_BIND: port=%d\n", port);
+            extern int net_get_device_count(void);
+            extern net_device_t **net_get_all_devices(void);
+            int count = net_get_device_count();
+            net_device_t **devices = net_get_all_devices();
+            net_device_t *usable = NULL;
+            for (int i = 0; devices && i < count; ++i) {
+                net_device_t *candidate = devices[i];
+                if (!candidate || !candidate->send || candidate->ip_addr == 0 ||
+                    strcmp(candidate->name, "lo") == 0)
+                    continue;
+                if (current_net_device[0] &&
+                    strcmp(candidate->name, current_net_device) != 0)
+                    continue;
+                usable = candidate;
+                break;
+            }
+            if (!usable) {
+                printf("[net] UDP bind failed: no initialized network interface\n");
+                tf->eax = -1;
+                break;
+            }
 
             extern void net_bind_udp_port(uint16_t port);
-            net_bind_udp_port(port);
-
+            net_bind_udp_port((uint16_t)requested_port);
+            printf("[net] UDP bind ready: device=%s port=%u\n",
+                   usable->name, requested_port);
             tf->eax = 0;
             break;
         }

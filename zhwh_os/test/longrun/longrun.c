@@ -96,7 +96,9 @@ int main(int argc, char **argv)
             /* UDP receive is non-blocking.  Poll the selected device and
              * yield between attempts so a Wi-Fi interrupt or another task can
              * make progress without turning one lost packet into a hang. */
-            for (int tries = 0; tries < 200; ++tries) {
+            uint32_t wait_start = time_seconds();
+            for (int tries = 0; tries < 200 &&
+                 (uint32_t)(time_seconds() - wait_start) < 10u; ++tries) {
                 (void)net_poll_rx();
                 got = net_recv_udp((char *)reply, sizeof(reply));
                 if (got >= 0) break;

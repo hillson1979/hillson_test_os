@@ -343,6 +343,17 @@ int main(void) {
         bool needRender = false;
         bool keyboardWindowRender = false;
 
+        /* Keep terminal jobs asynchronous so the desktop continues pumping
+         * input, mouse movement, and drawing while a child is running. */
+        for (int wi = 0; wi < desktop.windowCount(); ++wi) {
+            QDesktopWindow *win = desktop.window(wi);
+            if (!win || !win->content()) continue;
+            const char *cn = win->content()->className();
+            if (cn[0] == 'Q' && cn[1] == 'T' && cn[2] == 'e' && cn[3] == 'r' &&
+                ((QTerminal *)win->content())->periodic())
+                needRender = true;
+        }
+
         // Read mouse
         input_event_t me;
         int mr = read_input(&me, 2);
@@ -393,8 +404,20 @@ int main(void) {
             // ===== Global shortcuts =====
             // ESC — close focused window
             if (qtKey == Qt::Key_Escape) {
+                QDesktopWindow *fw = desktop.focusedWindow();
+                if (fw && fw->content()) {
+                    const char *cn = fw->content()->className();
+                    if (cn[0] == 'Q' && cn[1] == 'T' && cn[2] == 'e' && cn[3] == 'r') {
+                        QTerminal *term = (QTerminal *)fw->content();
+                        if (term->hasRunningExec()) {
+                            term->cancelExec();
+                            needRender = true;
+                            continue;
+                        }
+                    }
+                }
                 if (desktop.windowCount() > 0) {
-                    QDesktopWindow *fw = desktop.focusedWindow();
+                    fw = desktop.focusedWindow();
                     if (fw) {
                         restoreCursorBg();
                         desktop.removeWindow(fw);

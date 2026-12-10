@@ -212,5 +212,6 @@ void do_exit(int code);task_t* do_fork(void);
 int do_execv(const char *path, char *const argv[], struct trapframe *tf);
 int do_spawn(const char *path, const char *arg, struct trapframe *tf);
 int do_task_state(pid_t pid);
+int do_task_cancel(pid_t pid);
 
 #endif /* _TASK_H */

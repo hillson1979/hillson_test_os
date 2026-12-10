@@ -151,3 +151,25 @@ int do_task_state(pid_t pid) {
     }
     return -1;
 }
+
+/* Cooperative cancellation: the child exits at its next SYS_YIELD, avoiding
+ * unsafe teardown while it is executing inside a kernel syscall. */
+int do_task_cancel(pid_t pid) {
+    extern task_t *current_task[];
+    task_t *caller = current_task[logical_cpu_id()];
+    task_t *start = current_task[0];
+    task_t *t = start;
+    int cap = 512;
+    while (t && cap-- > 0) {
+        if (t->pid == pid) {
+            if (!caller || t->ppid != caller->pid) return -1;
+            if (t->state == PS_TERMNAT || t->state == PS_DESTROY) return -2;
+            t->pending_signals |= (1u << 14); /* SIGTERM */
+            t->has_signal = 1;
+            return 0;
+        }
+        t = t->next;
+        if (t == start) break;
+    }
+    return -1;
+}

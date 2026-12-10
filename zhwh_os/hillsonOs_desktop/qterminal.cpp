@@ -220,6 +220,7 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_usbLogPaging = false;
     m_usbLogOffset = 0;
     m_ttyId = tty_create();
+    m_execPid = -1;
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
@@ -227,16 +228,44 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
 
 QTerminal::~QTerminal() { delete[] m_buf; }
 
-void QTerminal::drainTtyOutput() {
-    if (m_ttyId < 0) return;
+bool QTerminal::drainTtyOutput() {
+    if (m_ttyId < 0) return false;
+    bool received = false;
     char chunk[513];
     for (int pass = 0; pass < 16; ++pass) {
         int n = tty_read(m_ttyId, chunk, 512);
         if (n <= 0) break;
+        received = true;
         chunk[n] = 0;
         appendOutput(chunk);
         if (n < 512) break;
     }
+    return received;
+}
+
+bool QTerminal::periodic() {
+    if (m_execPid < 0) return false;
+
+    bool output_changed = drainTtyOutput();
+    int state = task_state(m_execPid);
+    if (state < 0 || state == 2) {
+        int pid = m_execPid;
+        m_execPid = -1;
+        appendOutput("\nexec finished (pid=");
+        char number[16]; decstr(pid, number); appendOutput(number);
+        appendOutput(state < 0 ? ", status unavailable)\n" : ", exited)\n");
+        return true;
+    }
+    return output_changed;
+}
+
+void QTerminal::cancelExec() {
+    if (m_execPid < 0) return;
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"(102), "b"(m_execPid) : "memory", "cc");
+    appendOutput(ret == 0 ? "\nexec: cancel requested; waiting for child to yield\n" :
+                            "\nexec: cancel request failed\n");
 }
 
 void QTerminal::appendOutput(const char *s) {
@@ -958,16 +987,10 @@ void QTerminal::runBuiltin(const char *cmd) {
             exit(1);  /* execv 失败，子进程退出 */
         }
         if (pid < 0) { appendOutput("fork failed\n"); return; }
-        int spin = 0;
-        while (1) {
-            int st = task_state(pid);
-            if (st < 0) { appendOutput("exec: child vanished\n"); break; }
-            if (st == 2) break;  /* PS_TERMNAT */
-            yield();
-            if (++spin > 100000000) { appendOutput("exec: wait timeout\n"); break; }
-        }
-        appendOutput("exec done\n");
-        drainTtyOutput();
+        m_execPid = pid;
+        appendOutput("exec started (pid=");
+        char pid_text[16]; decstr(pid, pid_text); appendOutput(pid_text);
+        appendOutput("); press Esc to cancel\n");
         return;
     }
     if (cmd[0]=='l' && cmd[1]=='o' && cmd[2]=='g') {
