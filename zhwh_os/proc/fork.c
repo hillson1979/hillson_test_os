@@ -16,6 +16,37 @@ extern uint32_t nextid;
 extern uint32_t task_count;
 extern uint32_t task_total_count;
 
+/* PID 0 belongs to the idle task.  Do not trust nextid blindly: early boot
+ * task creation and the fork path both allocate IDs, and a stale/corrupt
+ * counter must not make fork() return 0 to its parent (which would make the
+ * parent mistake itself for the child and exec over the desktop). */
+static pid_t alloc_fork_pid(void)
+{
+    uint32_t candidate = nextid;
+    struct task_t *head = current_task[logical_cpu_id()];
+
+    for (uint32_t tries = 0; tries < 65536; ++tries) {
+        if (candidate == 0) candidate = 1;
+        int used = 0;
+        struct task_t *t = head;
+        for (uint32_t n = 0; t && n < 512; ++n) {
+            if (t->pid == candidate) {
+                used = 1;
+                break;
+            }
+            t = t->next;
+            if (t == head) break;
+        }
+        if (!used) {
+            nextid = candidate + 1;
+            if (nextid == 0) nextid = 1;
+            return candidate;
+        }
+        ++candidate;
+    }
+    return 0;
+}
+
 
 /*
 //call this function in driver program later
@@ -100,14 +131,15 @@ task_t* do_fork(void) {
     memset(child, 0, PAGE_SIZE);
 
     // 2. 复制任务结构的基本字段
-    child->pid = nextid++;
-    /* PID 0 is reserved for the idle task and must never be returned to a
-     * userspace fork caller.  Recover defensively if the allocator counter
-     * was reset/corrupted during early boot. */
+    child->pid = alloc_fork_pid();
     if (child->pid == 0) {
-        child->pid = nextid++;
-        if (child->pid == 0) child->pid = 1;
+        printf("[do_fork] ERROR: PID space exhausted\n");
+        pmm_free_page(child_phys);
+        __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+        return NULL;
     }
+    printf("[do_fork] allocated nonzero PID=%u (nextid=%u)\n",
+           child->pid, nextid);
     child->ppid = parent->pid;
     child->tty_id = parent->tty_id;
     child->uid = parent->uid;
@@ -211,8 +243,15 @@ task_t* do_fork(void) {
             memcpy(child_pt, parent_pt, PAGE_SIZE);
             for (uint32_t j = 0; j < 1024; ++j) {
                 if (parent_pt[j] & PAGE_PRESENT) {
-                    parent_pt[j] &= ~PAGE_WRITABLE;
-                    child_pt[j] &= ~PAGE_WRITABLE;
+                    uint32_t va = (i << 22) | (j << 12);
+                    /* The user framebuffer window aliases MMIO/video memory,
+                     * not ordinary anonymous RAM.  Making it read-only and
+                     * resolving the ensuing write fault through COW silently
+                     * replaces the device mapping with a private RAM page. */
+                    if (va < 0xF0000000u || va >= 0xF0300000u) {
+                        parent_pt[j] &= ~PAGE_WRITABLE;
+                        child_pt[j] &= ~PAGE_WRITABLE;
+                    }
                 }
             }
             child_pd[i] = pt_phys | (pde & 0xfffu);
