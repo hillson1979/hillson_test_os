@@ -21,6 +21,9 @@
 #define SYS_CLOSE 21
 #define SYS_READ 22
 #define SYS_LSEEK 23
+#define SYS_TTY_CREATE 98
+#define SYS_TTY_READ 99
+#define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
 void *sbrk(int increment);
 #define SYS_GET_TIME 89
@@ -120,6 +123,9 @@ void yield(void);
 int open(const char *pathname, int flags);
 int close(int fd);
 int read(int fd, char *buf, int len);
+int tty_create(void);
+int tty_bind(int tty_id);
+int tty_read(int tty_id, char *buf, int capacity);
 int lseek(int fd, int offset, int whence);
 
 // 工作目录系统调用

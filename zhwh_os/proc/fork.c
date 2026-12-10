@@ -109,6 +109,7 @@ task_t* do_fork(void) {
         if (child->pid == 0) child->pid = 1;
     }
     child->ppid = parent->pid;
+    child->tty_id = parent->tty_id;
     child->uid = parent->uid;
     child->gid = parent->gid;
     child->state = PS_CREATED;

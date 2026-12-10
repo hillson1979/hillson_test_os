@@ -12,7 +12,7 @@
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
-#include "libuser_minimal.h"
+#include "libuser.h"
 #include "../ai/agent/include/agent.h"
 int lsdisk(const char *path, char *buf, int max);
 int lspci(void);
@@ -32,15 +32,6 @@ int wifi_scan(void);
 int wifi_connect(const char *ssid, const char *password);
 int wifi_disconnect(void);
 int execv(const char *path, char *const argv[]);
-int spawn(const char *path, const char *arg);
-int fork(void);
-int task_state(int pid);
-void yield(void);
-unsigned int time_seconds(void);
-int open(const char *path, int flags);
-int close(int fd);
-int read(int fd, char *buf, int len);
-void exit(int code);
 }
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
@@ -228,12 +219,25 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_histCount = 0; m_histIdx = -1;
     m_usbLogPaging = false;
     m_usbLogOffset = 0;
+    m_ttyId = tty_create();
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
 }
 
 QTerminal::~QTerminal() { delete[] m_buf; }
+
+void QTerminal::drainTtyOutput() {
+    if (m_ttyId < 0) return;
+    char chunk[513];
+    for (int pass = 0; pass < 16; ++pass) {
+        int n = tty_read(m_ttyId, chunk, 512);
+        if (n <= 0) break;
+        chunk[n] = 0;
+        appendOutput(chunk);
+        if (n < 512) break;
+    }
+}
 
 void QTerminal::appendOutput(const char *s) {
     while (*s) {
@@ -853,7 +857,11 @@ void QTerminal::runBuiltin(const char *cmd) {
         while (*a == ' ') a++;
         const char *cn = *a ? a : "HelloWorld";
         appendOutput("java "); appendOutput(cn); appendOutput("\n");
+        if (m_ttyId >= 0) (void)tty_bind(m_ttyId);
         int pid = spawn("/jvm.elf", cn);
+        if (pid >= 0) drainTtyOutput();
+        else appendOutput("spawn failed\n");
+#if 0 /* legacy /console.log scan removed in favor of the window PTY queue */
         /* Some early process paths report the newly spawned task as pid 0
          * even though the child is scheduled and runs correctly.  Treat
          * zero as a valid spawn result; only a negative value is failure. */
@@ -898,6 +906,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         } else {
             appendOutput("spawn failed\n");
         }
+#endif
         return;
     }
     if (cmd[0]=='e' && cmd[1]=='x' && cmd[2]=='e' && cmd[3]=='c') {
@@ -907,6 +916,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         /* fork+exec（对标 Linux）：子进程独立地址空间加载新程序，
          * 父进程轮询子进程状态直到退出（对标 waitpid 的轮询版）。
          * 终端事件循环阻塞在等待里，屏幕由子程序独占，体验同 spawn。 */
+        if (m_ttyId >= 0) (void)tty_bind(m_ttyId);
         int pid = fork();
         if (pid == 0) {
             execv(a, (char *const *)0);
@@ -922,6 +932,7 @@ void QTerminal::runBuiltin(const char *cmd) {
             if (++spin > 100000000) { appendOutput("exec: wait timeout\n"); break; }
         }
         appendOutput("exec done\n");
+        drainTtyOutput();
         return;
     }
     if (cmd[0]=='l' && cmd[1]=='o' && cmd[2]=='g') {

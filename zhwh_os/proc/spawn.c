@@ -57,6 +57,8 @@ int do_spawn(const char *spath, const char *sarg, struct trapframe *tf)
         extern task_t *init_task(bool with_ustack);
         task_t *newt = init_task(true);
         if (!newt) { kfree(self); return -1; }
+        newt->tty_id = current_task[logical_cpu_id()]
+                     ? current_task[logical_cpu_id()]->tty_id : -1;
 
         // 4b. 为 spawn 任务创建独立页目录（对标 posix_spawn 的独立地址空间）：
         //     内核半区(768..1023)复制内核 PD，用户半区只装本程序。

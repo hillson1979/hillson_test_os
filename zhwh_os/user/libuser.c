@@ -255,6 +255,9 @@ int printf(const char *fmt, ...) {
 #define SYS_GETCHAR 7
 #define SYS_PUTCHAR 8
 #define SYS_TASK_STATE 97
+#define SYS_TTY_CREATE 98
+#define SYS_TTY_READ 99
+#define SYS_TTY_BIND 100
 
 // write 系统调用
 int write(int fd, const char *buf, int len) {
@@ -265,6 +268,27 @@ int write(int fd, const char *buf, int len) {
         : "a"(SYS_WRITE), "b"(fd), "c"(buf), "d"(len)
         : "memory", "cc"
     );
+    return ret;
+}
+
+int tty_create(void) {
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"(SYS_TTY_CREATE) : "memory", "cc");
+    return ret;
+}
+
+int tty_bind(int tty_id) {
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"(SYS_TTY_BIND), "b"(tty_id) : "memory", "cc");
+    return ret;
+}
+
+int tty_read(int tty_id, char *buf, int capacity) {
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"(SYS_TTY_READ), "b"(tty_id), "c"(buf), "d"(capacity)
+                     : "memory", "cc");
     return ret;
 }
 

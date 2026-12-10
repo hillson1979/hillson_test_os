@@ -43,8 +43,10 @@ private:
     int   m_histIdx;
     bool  m_usbLogPaging;
     int   m_usbLogOffset;
+    int   m_ttyId;
 
     void showUsbLogPage();
+    void drainTtyOutput();
     void runAgentAsk(const char *prompt);
 };
 

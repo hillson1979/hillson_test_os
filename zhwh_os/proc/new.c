@@ -289,6 +289,7 @@ task_t* task_load(const char* fullpath, pid_t parent_pid, bool with_ustack)
             return NULL;
         }
         memset(newtask, 0, KSTACK_SIZE);
+        newtask->tty_id = -1;
 
         // 任务结构体放在页首
         // 只在第一次创建用户任务时设置全局 th_u

@@ -21,6 +21,7 @@
 #include <kernel/rtl8188eu_wifi.h>
 #include <kernel/aic8800dc_wifi.h>
 #include "ebpf/ebpf_kernel.h"
+#include "tty.h"
 
 static uint32_t graph_trace_clock(void)
 {
@@ -259,6 +260,9 @@ static int sys_write(uint32_t fd, const char *buf, uint32_t len) {
 #define SYS_GET_TIME 89
 #define SYS_EXECV 41
 #define SYS_SPAWN 63
+#define SYS_TTY_CREATE 98
+#define SYS_TTY_READ 99
+#define SYS_TTY_BIND 100
 #define SYS_LS_DISK 79  // list local disk directory
 #define SYS_TASK_STATE 97  // 查询任务状态（父进程等待子进程退出）
 
@@ -334,6 +338,11 @@ void syscall_dispatch(struct trapframe *tf) {
             }
             kbuf[i] = '\0';
 
+            if (tty_write_current(kbuf, (uint32_t)i) >= 0) {
+                tf->eax = i;
+                break;
+            }
+
             //   vga_putc
             for (int j = 0; j < i; j++) {
                 vga_putc(kbuf[j]);
@@ -360,6 +369,21 @@ void syscall_dispatch(struct trapframe *tf) {
             // 查询任务状态，父进程等待子进程退出时轮询用（对标 waitpid 的最小实现）
             tf->eax = do_task_state((pid_t)arg1);
             break;
+        case SYS_TTY_CREATE:
+            tf->eax = tty_create_for_current();
+            break;
+        case SYS_TTY_BIND:
+            tf->eax = tty_bind_current((int)arg1);
+            break;
+        case SYS_TTY_READ: {
+            char snapshot[512];
+            uint32_t cap = arg3 < sizeof(snapshot) ? arg3 : sizeof(snapshot);
+            int n = tty_read_output((int)arg1, snapshot, cap);
+            if (n < 0) tf->eax = n;
+            else if (copy_to_user((void *)arg2, snapshot, (uint32_t)n) != 0) tf->eax = -1;
+            else tf->eax = n;
+            break;
+        }
         case SYS_YIELD: {
             /* USB host polling is owned by handle_idle_state() in task.c.
              * Running it synchronously on every userspace yield makes the
@@ -414,6 +438,10 @@ void syscall_dispatch(struct trapframe *tf) {
         }
         case SYS_PUTCHAR: {
             uint8_t ch = (uint8_t)(arg1 & 0xFF);
+            if (tty_write_current((const char *)&ch, 1) >= 0) {
+                tf->eax = 0;
+                break;
+            }
             extern void vga_putc(char);
             vga_putc((char)ch);
             extern void console_write_char(char);
@@ -473,6 +501,26 @@ void syscall_dispatch(struct trapframe *tf) {
             break;
         }
         case SYS_WRITE: {
+            int out_fd = (int)arg1;
+            if ((out_fd == 1 || out_fd == 2) && arg2 && arg3 > 0 && arg3 <= 4096) {
+                char output[4096];
+                if (copy_from_user(output, (const void *)arg2, arg3) != 0) {
+                    tf->eax = -1;
+                    break;
+                }
+                int queued = tty_write_current(output, arg3);
+                if (queued < 0) {
+                    extern void uart_putc(char);
+                    extern void console_write_char(char);
+                    for (uint32_t i = 0; i < arg3; ++i) {
+                        uart_putc(output[i]);
+                        console_write_char(output[i]);
+                    }
+                    queued = (int)arg3;
+                }
+                tf->eax = queued;
+                break;
+            }
             // write(fd, buf, len) - arg1=fd, arg2=buf, arg3=len
             int fd = (int)arg1;
             const char *user_buf = (const char*)arg2;

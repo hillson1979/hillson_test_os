@@ -42,6 +42,7 @@ private:
     char m_liveLog[16384];
     int m_liveLogLen;
     uint32_t m_lastEbpfRun;
+    int m_ttyId;
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,

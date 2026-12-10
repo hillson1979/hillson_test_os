@@ -9,8 +9,7 @@
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
-#include "libuser_minimal.h"
-unsigned int time_seconds(void);
+#include "libuser.h"
 }
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
@@ -303,6 +302,7 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_chatMode = false;
     m_liveLogLen = 0;
     m_lastEbpfRun = time_seconds();
+    m_ttyId = tty_create();
     m_liveLog[0] = 0;
     m_output[0] = 0;
     m_command[0] = 0;

@@ -100,6 +100,8 @@ typedef void (*sighandler_t)(int);
 
 typedef struct task_t {
 
+        int                     tty_id;
+
         uint32_t                esp;
         uint32_t                esp0;
         bool                    has_signal;
