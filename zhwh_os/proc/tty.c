@@ -2,12 +2,18 @@
 #include "task.h"
 #include "tty.h"
 #include "lapic.h"
+#include "kmalloc.h"
+#include "fs/fat32.h"
+#include "string.h"
 
 struct tty_output_queue {
     volatile uint32_t lock;
     uint32_t head;
     uint32_t count;
     char data[TTY_OUTPUT_CAPACITY];
+    uint32_t log_head;
+    uint32_t log_count;
+    char log_data[TTY_LOG_CAPACITY];
 };
 
 static struct tty_output_queue tty_queues[TTY_MAX_COUNT];
@@ -79,9 +85,51 @@ int tty_write_current(const char *data, uint32_t length)
         uint32_t tail = (q->head + q->count) % TTY_OUTPUT_CAPACITY;
         q->data[tail] = data[i];
         q->count++;
+
+        if (q->log_count == TTY_LOG_CAPACITY) {
+            q->log_head = (q->log_head + 1) % TTY_LOG_CAPACITY;
+            q->log_count--;
+        }
+        uint32_t log_tail = (q->log_head + q->log_count) % TTY_LOG_CAPACITY;
+        q->log_data[log_tail] = data[i];
+        q->log_count++;
     }
     lock_release(&q->lock, flags);
     return (int)length;
+}
+
+/* Persist the current terminal's child stdout/stderr transcript.  Snapshot
+ * under the TTY lock, then release it before FAT32 I/O can block. */
+int tty_save_log_current(void)
+{
+    extern struct task_t *current_task[4];
+    struct task_t *task = current_task[logical_cpu_id()];
+    if (!task || task->tty_id < 0 || task->tty_id >= (int)tty_count)
+        return -1;
+
+    struct tty_output_queue *q = &tty_queues[task->tty_id];
+    uint32_t flags = lock_acquire(&q->lock);
+    uint32_t len = q->log_count;
+    lock_release(&q->lock, flags);
+    if (len == 0) return -1;
+
+    /* Never allocate while holding the TTY spinlock/interrupt mask. */
+    char *snapshot = (char *)kmalloc(len);
+    if (!snapshot) return -1;
+
+    flags = lock_acquire(&q->lock);
+    uint32_t copy_len = q->log_count < len ? q->log_count : len;
+    uint32_t start = (q->log_head + q->log_count - copy_len) % TTY_LOG_CAPACITY;
+    for (uint32_t i = 0; i < copy_len; ++i)
+        snapshot[i] = q->log_data[(start + i) % TTY_LOG_CAPACITY];
+    lock_release(&q->lock, flags);
+
+    fat32_clear_io_error();
+    int ret = fat32_ensure_file("/usb/EXEC.log", copy_len);
+    if (ret == 0)
+        ret = fat32_overwrite_file("/usb/EXEC.log", snapshot, copy_len);
+    kfree(snapshot);
+    return ret;
 }
 
 int tty_read_output(int tty_id, char *data, uint32_t capacity)

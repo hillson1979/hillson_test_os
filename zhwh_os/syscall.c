@@ -263,6 +263,7 @@ static int sys_write(uint32_t fd, const char *buf, uint32_t len) {
 #define SYS_TTY_CREATE 98
 #define SYS_TTY_READ 99
 #define SYS_TTY_BIND 100
+#define SYS_EXEC_LOG_SAVE 101
 #define SYS_LS_DISK 79  // list local disk directory
 #define SYS_TASK_STATE 97  // 查询任务状态（父进程等待子进程退出）
 
@@ -382,6 +383,21 @@ void syscall_dispatch(struct trapframe *tf) {
             if (n < 0) tf->eax = n;
             else if (copy_to_user((void *)arg2, snapshot, (uint32_t)n) != 0) tf->eax = -1;
             else tf->eax = n;
+            break;
+        }
+        case SYS_EXEC_LOG_SAVE: {
+            extern int tty_save_log_current(void);
+            extern int vfs_mount_active(const char *mount_path);
+            extern int xhci_wait_for_msc_mount(unsigned int timeout_ms);
+            if (!vfs_mount_active("/usb"))
+                (void)xhci_wait_for_msc_mount(3000);
+            if (!vfs_mount_active("/usb")) {
+                tf->eax = -1;
+                break;
+            }
+            tf->eax = tty_save_log_current();
+            printf("[syscall] exec TTY log save %s to /usb/EXEC.log\n",
+                   tf->eax == 0 ? "OK" : "failed");
             break;
         }
         case SYS_YIELD: {

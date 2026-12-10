@@ -378,6 +378,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  wifi connectlog <ssid> <password> - connect and page full USB log\n");
         appendOutput("  connectlog    - page through the last connect USB log\n");
         appendOutput("  exec <path>   - run ELF program\n");
+        appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
         return;
     }
     if (cmd[0]=='c' && cmd[1]=='l' && cmd[2]=='e' && cmd[3]=='a' && cmd[4]=='r') {
@@ -912,6 +913,14 @@ void QTerminal::runBuiltin(const char *cmd) {
     if (cmd[0]=='e' && cmd[1]=='x' && cmd[2]=='e' && cmd[3]=='c') {
         const char *a = cmd + 4;
         while (*a == ' ') a++;
+        if (a[0]=='l' && a[1]=='o' && a[2]=='g' && a[3]==' ' &&
+            a[4]=='s' && a[5]=='a' && a[6]=='v' && a[7]=='e' && a[8]==0) {
+            int ret;
+            __asm__ volatile("int $0x80" : "=a"(ret) : "a"(101) : "memory", "cc");
+            appendOutput(ret == 0 ? "Saved exec output to /usb/EXEC.log\n" :
+                                    "Exec log save failed: no output or USB disk not ready.\n");
+            return;
+        }
         if (!*a) { appendOutput("Usage: exec <path>\n"); return; }
         /* fork+exec（对标 Linux）：子进程独立地址空间加载新程序，
          * 父进程轮询子进程状态直到退出（对标 waitpid 的轮询版）。

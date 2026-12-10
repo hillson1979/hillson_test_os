@@ -89,6 +89,7 @@ static int copy_exec_path(char *dst, uint32_t dst_size, const char *src,
 
 int do_execv(const char *path, struct trapframe *tf)
 {
+        if (!tf) return -1;
         uint32_t saved_cr3;
         __asm__ volatile("movl %%cr3, %0" : "=r"(saved_cr3));
         // execv(path, argv) ????????????ELF ?????????
@@ -111,7 +112,7 @@ int do_execv(const char *path, struct trapframe *tf)
 
         uint32_t file_size = (uint32_t)filp_lseek(fp, 0, 2);
         filp_lseek(fp, 0, 0);
-        if (file_size < 52 || file_size > 16*1024*1024) {
+        if (file_size < sizeof(Elf32_Ehdr) || file_size > 16*1024*1024) {
             printf("[execv] Bad file size %u\n", file_size);
             filp_close(fp); return -1;
         }
@@ -150,7 +151,12 @@ int do_execv(const char *path, struct trapframe *tf)
         filp_close(fp);
         printf("[execv] Read %d bytes\n", total_read);
 
-        if (total_read < 52) { kfree(elf_buf); return -1; }
+        if ((uint32_t)total_read != file_size) {
+            printf("[execv] Incomplete file read: got=%u expected=%u\n",
+                   (uint32_t)total_read, file_size);
+            kfree(elf_buf);
+            return -1;
+        }
 
         // ---- 3. ?????? ELF ----
         Elf32_Ehdr *eh = (Elf32_Ehdr *)elf_buf;
@@ -158,6 +164,16 @@ int do_execv(const char *path, struct trapframe *tf)
             eh->e_ident[2] != 'L' || eh->e_ident[3] != 'F') {
             printf("[execv] Not a valid ELF\n");
             kfree(elf_buf); return -1;
+        }
+        if (eh->e_ident[4] != 1 || eh->e_ident[5] != 1 ||
+            eh->e_ehsize < sizeof(Elf32_Ehdr) ||
+            eh->e_phentsize != sizeof(Elf32_Phdr) || eh->e_phnum == 0 ||
+            eh->e_phoff > file_size ||
+            (uint32_t)eh->e_phnum >
+                (file_size - eh->e_phoff) / sizeof(Elf32_Phdr)) {
+            printf("[execv] Invalid ELF header/program-header table\n");
+            kfree(elf_buf);
+            return -1;
         }
         printf("[execv] ELF entry=0x%x phoff=%u phnum=%u\n",
                eh->e_entry, eh->e_phoff, eh->e_phnum);
@@ -177,6 +193,15 @@ int do_execv(const char *path, struct trapframe *tf)
                 if (ph->p_type != 1) continue;
                 uint32_t va = ph->p_vaddr, memsz = ph->p_memsz;
                 uint32_t filesz = ph->p_filesz, file_off = ph->p_offset;
+                if (filesz > memsz || file_off > file_size ||
+                    filesz > file_size - file_off ||
+                    (memsz && (va < 0x00400000u || va >= 0xB0000000u ||
+                               memsz > 0xB0000000u - va))) {
+                    printf("[execv] Invalid PT_LOAD range: va=0x%x memsz=0x%x off=0x%x filesz=0x%x\n",
+                           va, memsz, file_off, filesz);
+                    kfree(elf_buf);
+                    goto execv_done;
+                }
                 printf("[execv] PT_LOAD va=0x%x memsz=0x%x filesz=0x%x\n", va, memsz, filesz);
 
                 for (uint32_t off = 0; off < memsz; off += 4096) {
