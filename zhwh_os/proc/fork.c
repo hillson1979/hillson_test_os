@@ -47,6 +47,26 @@ static pid_t alloc_fork_pid(void)
     return 0;
 }
 
+static int page_in_stack_allocation(uint32_t page, uint32_t stack_phys)
+{
+    return stack_phys && page >= stack_phys &&
+           page < stack_phys + KSTACK_SIZE;
+}
+
+/* Free unpublished fork allocations without double-freeing overlaps. */
+static void free_unique_pages(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+    uint32_t pages[3] = { a, c, d };
+    if (b) pmm_free_pages(b, KSTACK_SIZE / PAGE_SIZE);
+    for (uint32_t i = 0; i < 3; ++i) {
+        if (!pages[i] || page_in_stack_allocation(pages[i], b)) continue;
+        int duplicate = 0;
+        for (uint32_t j = 0; j < i; ++j)
+            if (pages[j] == pages[i]) duplicate = 1;
+        if (!duplicate) pmm_free_page(pages[i]);
+    }
+}
+
 
 /*
 //call this function in driver program later
@@ -168,17 +188,24 @@ task_t* do_fork(void) {
     child->user_stack = parent->user_stack;
 
     // 3. 分配独立的内核栈
-    uint32_t kstack_phys = pmm_alloc_page();
+    uint32_t kstack_phys = pmm_alloc_pages(KSTACK_SIZE / PAGE_SIZE);
     if (!kstack_phys) {
         printf("[do_fork] ERROR: Failed to allocate kernel stack!\n");
         // 释放任务结构
         pmm_free_page(child_phys);
         return NULL;
     }
+    if (page_in_stack_allocation(child_phys, kstack_phys)) {
+        printf("[do_fork] FATAL: allocator returned task page again for kstack: 0x%x\n",
+               kstack_phys);
+        free_unique_pages(child_phys, kstack_phys, 0, 0);
+        __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+        return NULL;
+    }
     uint32_t kstack_virt = phys_to_virt(kstack_phys);
     child->kstack = (uint32_t*)kstack_virt;
-    child->esp0 = kstack_virt + PAGE_SIZE;
-    child->esp = kstack_virt + PAGE_SIZE;  // 关键修复：初始化 esp，调度器使用它来切换栈
+    child->esp0 = kstack_virt + KSTACK_SIZE;
+    child->esp = kstack_virt + KSTACK_SIZE;
 
     printf("[do_fork] Child task struct virt=0x%x, kstack_phys=0x%x, kstack_virt=0x%x, esp=0x%x\n",
            (uint32_t)child, kstack_phys, kstack_virt, child->esp);
@@ -188,7 +215,9 @@ task_t* do_fork(void) {
     // kstack_phys 可能在 16MB 之前（不在内核的直接映射区域）
     printf("[do_fork] Mapping child kstack to kernel page table: phys=0x%x, virt=0x%x\n",
            kstack_phys, kstack_virt);
-    map_page(kernel_page_directory_phys, kstack_virt, kstack_phys, PAGE_PRESENT | PAGE_WRITABLE);
+    for (uint32_t off = 0; off < KSTACK_SIZE; off += PAGE_SIZE)
+        map_page(kernel_page_directory_phys, kstack_virt + off,
+                 kstack_phys + off, PAGE_PRESENT | PAGE_WRITABLE);
     printf("[do_fork] Child kernel stack mapped to kernel page table\n");
 
     // ⚠️⚠️⚠️ 标准 fork 实现：每个子进程有独立的 CR3（页目录）
@@ -205,6 +234,20 @@ task_t* do_fork(void) {
      * page-directory and user page tables; user pages use the existing COW
      * fault path, while the supervisor half remains shared. */
     uint32_t child_pd_phys = pmm_alloc_page();
+    if (!child_pd_phys) {
+        printf("[do_fork] ERROR: cannot allocate child page directory\n");
+        free_unique_pages(child_phys, kstack_phys, 0, 0);
+        __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+        return NULL;
+    }
+    if (child_pd_phys == child_phys ||
+        page_in_stack_allocation(child_pd_phys, kstack_phys)) {
+        printf("[do_fork] FATAL: overlapping allocation: task=0x%x kstack=0x%x child_pd=0x%x\n",
+               child_phys, kstack_phys, child_pd_phys);
+        free_unique_pages(child_phys, kstack_phys, child_pd_phys, 0);
+        __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+        return NULL;
+    }
     uint32_t *parent_pd = (uint32_t *)map_highmem_physical(current_cr3 & ~0xfffu,
                                                             PAGE_SIZE, 0x3);
     uint32_t *child_pd = child_pd_phys ? (uint32_t *)map_highmem_physical(
@@ -227,6 +270,15 @@ task_t* do_fork(void) {
         }
         if (pde & PAGE_USER) {
             uint32_t pt_phys = pmm_alloc_page();
+            if (!pt_phys || pt_phys == child_phys ||
+                page_in_stack_allocation(pt_phys, kstack_phys) ||
+                pt_phys == child_pd_phys) {
+                printf("[do_fork] FATAL: overlapping page-table allocation: pt=0x%x task=0x%x kstack=0x%x pd=0x%x\n",
+                       pt_phys, child_phys, kstack_phys, child_pd_phys);
+                free_unique_pages(child_phys, kstack_phys, child_pd_phys, pt_phys);
+                __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+                return NULL;
+            }
             uint32_t *parent_pt = (uint32_t *)map_highmem_physical(
                 pde & ~0xfffu, PAGE_SIZE, 0x3);
             uint32_t *child_pt = pt_phys ? (uint32_t *)map_highmem_physical(
@@ -291,7 +343,7 @@ task_t* do_fork(void) {
     //   [高地址] kstack + PAGE_SIZE
 
     // 计算 trapframe 位置（在栈顶，76字节）
-    child->tf = (struct trapframe*)(kstack_virt + PAGE_SIZE - sizeof(struct trapframe));
+    child->tf = (struct trapframe*)(kstack_virt + KSTACK_SIZE - sizeof(struct trapframe));
 
     // ⚠️ 调试：打印 tf 字段的偏移量
     printf("[do_fork] DEBUG: child task struct addr=0x%x\n", (uint32_t)child);
@@ -350,6 +402,16 @@ task_t* do_fork(void) {
            (uint32_t)child->tf, child->tf->eip, child->tf->esp);
     printf("[do_fork] Child will enter user mode via task_to_user_mode_with_task\n");
 
+    /* Do not publish a task whose control fields were overwritten while
+     * constructing its private address space. */
+    if (child->pid == 0 || child->state != PS_CREATED) {
+        printf("[do_fork] ERROR: child corrupted before list insertion: pid=%u state=%d expected_state=%d\n",
+               child->pid, child->state, PS_CREATED);
+        free_unique_pages(child_phys, kstack_phys, child_pd_phys, 0);
+        __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+        return NULL;
+    }
+
     // 8. 将子进程加入调度队列
     // ⚠️⚠️⚠️ 关键修复：添加到循环链表中，这样调度器才能找到子进程
     extern struct task_t *combined_task_list;
@@ -407,6 +469,19 @@ task_t* do_fork(void) {
         printf("[do_fork] Added child to circular list: prev->pid=%d, next->pid=%d\n",
                child->prev ? child->prev->pid : -1,
                child->next ? child->next->pid : -1);
+
+        if (child->pid == 0 || child->state != PS_CREATED) {
+            printf("[do_fork] ERROR: task fields changed while linking; rolling back\n");
+            if (child->prev && child->next) {
+                child->prev->next = child->next;
+                child->next->prev = child->prev;
+            }
+            child->prev = NULL;
+            child->next = NULL;
+            free_unique_pages(child_phys, kstack_phys, child_pd_phys, 0);
+            __asm__ volatile("movl %0, %%cr3" : : "r"(current_cr3) : "memory");
+            return NULL;
+        }
     }
 
     // 同时更新 combined_task_list (用于其他用途，不需要循环)
@@ -444,11 +519,6 @@ task_t* do_fork(void) {
     // 保持第 650 行设置的 PS_CREATED 状态，不要覆盖！
     // child->state 已经是 PS_CREATED（第 650 行）
 
-    if (child->pid == 0 || child->state != PS_CREATED) {
-        printf("[do_fork] ERROR: child corrupted before return: pid=%u state=%d expected_state=%d\n",
-               child->pid, child->state, PS_CREATED);
-        return NULL;
-    }
     printf("[do_fork] Child PID=%d created successfully, state=%d (PS_CREATED)\n", child->pid, child->state);
 
     // ⚠️⚠️⚠️ 恢复父进程的 CR3

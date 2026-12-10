@@ -166,6 +166,15 @@ uint32_t buddy_alloc_type(uint32_t order, uint8_t alloc_type) {
                 buddy_sys.free_blocks++;
             }
 
+            /* The selected block has been split down to the requested order.
+             * Keep its metadata in sync with the returned allocation: free()
+             * uses this order to decide which buddies may be coalesced.  If
+             * the old larger order is left here, freeing a one-page allocation
+             * can release/coalesce neighboring live pages and a later alloc
+             * may hand the same physical page to two owners. */
+            buddy_sys.blocks[block_index].order = order;
+            buddy_sys.blocks[block_index].count = 1u << order;
+
             page = buddy_sys.blocks[block_index].start_page;
             buddy_sys.blocks[block_index].alloc_type = alloc_type;
             break;
