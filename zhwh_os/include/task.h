@@ -100,8 +100,6 @@ typedef void (*sighandler_t)(int);
 
 typedef struct task_t {
 
-        int                     tty_id;
-
         uint32_t                esp;
         uint32_t                esp0;
         bool                    has_signal;
@@ -159,6 +157,7 @@ typedef struct task_t {
         // 这是预分配的内存区域，不是在栈上临时构建的
         // 布局：[eip][cs][eflags][esp][ss]
         uint32_t iret_frame[5];
+        int                     tty_id;
 } task_t;
 
 

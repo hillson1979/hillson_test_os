@@ -126,6 +126,7 @@ struct task_t {
     uint32_t *pde;
     uint32_t *kstack;
     uint32_t iret_frame[5];
+    int                     tty_id;
 };
 
 // 内联汇编实现 write 系统调用
@@ -212,6 +213,7 @@ int main(void) {
     PRINT_OFFSET(PDE,         OFFSETOF(struct task_t, pde));
     PRINT_OFFSET(KSTACK,      OFFSETOF(struct task_t, kstack));
     PRINT_OFFSET(IRET_FRAME,  OFFSETOF(struct task_t, iret_frame));
+    PRINT_OFFSET(TTY_ID,      OFFSETOF(struct task_t, tty_id));
 
     // 输出结构体总大小
     my_write("\n# Structure size info\n");

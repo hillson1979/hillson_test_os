@@ -76,6 +76,11 @@ int load_module_to_user(struct task_t *task, uint32_t *pd_user) {
     }
 
     printf("[load_module_to_user] ELF entry=0x%x, phoff=%u, phnum=%u\n", eh->e_entry, eh->e_phoff, eh->e_phnum);
+    /* Keep the entry point in the task object as well as the initial
+     * trapframe.  The page-table loader may touch the trapframe while
+     * constructing mappings; task_prepare_pde uses this authoritative copy
+     * before the first user-mode transition. */
+    if (task) task->entry = eh->e_entry;
 
     // 遍历 Program Header
     uint32_t max_va_end = 0;

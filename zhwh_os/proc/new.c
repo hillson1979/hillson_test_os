@@ -181,6 +181,17 @@ void task_prepare_pde(struct task_t *task){
        load_module_to_user(task, user_pd);
        printf("[task_prepare_pde] load_module_to_user returned, checking EIP...\n");
 
+       /* Recover the initial instruction pointer from the task metadata if
+        * a high-memory mapping operation disturbed the prebuilt frame. */
+       if (task->tf && task->tf->eip == 0 && task->entry != 0) {
+           task->tf->eip = task->entry;
+           task->tf->cs = 0x1B;
+           task->tf->ds = task->tf->es = task->tf->fs = task->tf->gs = task->tf->ss = 0x23;
+           task->tf->eflags = 0x202;
+           printf("[task_prepare_pde] Restored trapframe EIP from task entry=0x%x\n",
+                  task->entry);
+       }
+
        /* map_highmem_physical() may allocate new kernel page tables while
         * loading the module.  Refresh the shared supervisor half after all
         * loader activity so the first CR3 switch keeps the highmem window. */

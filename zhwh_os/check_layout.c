@@ -94,6 +94,7 @@ struct task_t {
     uint32_t *pde;
     uint32_t *kstack;
     uint32_t iret_frame[5];
+    int tty_id;
 };
 
 int main() {
