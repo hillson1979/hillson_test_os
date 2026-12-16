@@ -252,6 +252,12 @@ int printf(const char *fmt, ...) {
 #define SYS_WIFI_FW_CHUNK 38
 #define SYS_WIFI_FW_END 39
 #define SYS_EXECV 41
+#define SYS_GETCHAR 7
+#define SYS_PUTCHAR 8
+#define SYS_TASK_STATE 97
+#define SYS_TTY_CREATE 98
+#define SYS_TTY_READ 99
+#define SYS_TTY_BIND 100
 
 // write 系统调用
 int write(int fd, const char *buf, int len) {
@@ -260,6 +266,61 @@ int write(int fd, const char *buf, int len) {
         "int $0x80"
         : "=a"(ret)
         : "a"(SYS_WRITE), "b"(fd), "c"(buf), "d"(len)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
+int tty_create(void) {
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret) : "a"(SYS_TTY_CREATE) : "memory", "cc");
+    return ret;
+}
+
+int tty_bind(int tty_id) {
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"(SYS_TTY_BIND), "b"(tty_id) : "memory", "cc");
+    return ret;
+}
+
+int tty_read(int tty_id, char *buf, int capacity) {
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"(SYS_TTY_READ), "b"(tty_id), "c"(buf), "d"(capacity)
+                     : "memory", "cc");
+    return ret;
+}
+
+// getchar 系统调用
+int sys_getchar(void) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_GETCHAR)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
+// putchar 系统调用
+void sys_putchar(char c) {
+    __asm__ volatile (
+        "int $0x80"
+        :
+        : "a"(SYS_PUTCHAR), "b"((int)c)
+        : "memory", "cc"
+    );
+}
+
+// task_state - 查询任务状态（父进程等待子进程退出用，对标 waitpid 的轮询版）
+int task_state(int pid) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_TASK_STATE), "b"(pid)
         : "memory", "cc"
     );
     return ret;
@@ -668,12 +729,16 @@ int wifi_fw_load(const uint8_t *fw, uint32_t size) {
 
 // 进程控制系统调用包装函数
 int spawn(const char *path, const char *arg) {
-    int ret;
-    __asm__ volatile("int $0x80"
-        : "=a"(ret)
-        : "a"(63), "b"(path), "c"(arg)
-        : "memory", "cc");
-    return ret;
+    /* Keep the caller alive: fork first, then replace only the child image. */
+    int pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        (void)arg;
+        execv(path, (char *const *)0);
+        exit(127);
+    }
+    return pid;
 }
 
 int execv(const char *path, char *const argv[]) {

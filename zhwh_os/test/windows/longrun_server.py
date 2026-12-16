@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-"""UDP peer for HillsonOS test/longrun/longrun.elf."""
+"""UDP peer for HillsonOS test/longrun/longrun.elf.
+
+The server is intentionally dependency-free and only echoes validated packets.
+It can run for days and writes periodic counters to a text log.
+"""
+
 from __future__ import annotations
+
 import argparse
 import struct
 import time
@@ -36,9 +42,11 @@ def main() -> None:
     next_report = started + args.report_seconds
 
     def report(now: float, prefix: str = "") -> None:
-        line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {prefix}"
-                f"uptime_s={int(now-started)} packets={packets} "
-                f"bytes={bytes_seen} bad={bad} gaps={gaps}\n")
+        line = (
+            f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {prefix}"
+            f"uptime_s={int(now - started)} packets={packets} "
+            f"bytes={bytes_seen} bad={bad} gaps={gaps}\n"
+        )
         print(line, end="", flush=True)
         with log_path.open("a", encoding="utf-8") as stream:
             stream.write(line)
@@ -61,7 +69,8 @@ def main() -> None:
                 continue
             magic, sequence, sent_seconds, payload_len, checksum = PACKET.unpack_from(data)
             payload = data[PACKET.size:]
-            if magic != MAGIC or payload_len != PAYLOAD_BYTES or checksum32(payload) != checksum:
+            if (magic != MAGIC or payload_len != PAYLOAD_BYTES or
+                    checksum32(payload) != checksum):
                 bad += 1
                 report(time.monotonic(), f"bad_packet peer={peer} ")
                 continue
@@ -71,9 +80,11 @@ def main() -> None:
             last_sequence[peer] = sequence
             packets += 1
             bytes_seen += len(data)
-            packet_line = (f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} received "
-                           f"source={peer[0]}:{peer[1]} sequence={sequence} "
-                           f"bytes={len(data)} sent_uptime_s={sent_seconds}\n")
+            packet_line = (
+                f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} received "
+                f"source={peer[0]}:{peer[1]} sequence={sequence} "
+                f"bytes={len(data)} sent_uptime_s={sent_seconds}\n"
+            )
             print(packet_line, end="", flush=True)
             with log_path.open("a", encoding="utf-8") as stream:
                 stream.write(packet_line)

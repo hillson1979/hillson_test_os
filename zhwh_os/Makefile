@@ -23,8 +23,9 @@ INCLUDES = -I./include -I./include/fs -I./graph/include -I./graph/framebuffer/in
 
 # Native graphics foundation. OpenGL and Minecraft remain user-space targets.
 # 源文件
-C_SOURCES = kernel.c printf.c vga.c pci.c kmalloc_early.c mm/buddy.c mm/pmm.c mm/kmalloc.c mm/user_vm.c string.c highmem_mapping.c hardware_highmem.c madt_parser.c lapic.c ioapic.c page.c acpi.c mp.c segment.c interrupt.c mm.c task.c sched.c llist.c signal.c userboot.c syscall.c multiboot2.c pci_msi.c msi_test.c klog.c
+C_SOURCES = kernel.c printf.c vga.c pci.c kmalloc_early.c mm/buddy.c mm/pmm.c mm/kmalloc.c mm/user_vm.c string.c highmem_mapping.c hardware_highmem.c madt_parser.c lapic.c ioapic.c page.c acpi.c mp.c segment.c interrupt.c mm.c task.c sched.c llist.c signal.c userboot.c syscall.c multiboot2.c pci_msi.c msi_test.c klog.c ebpf/ebpf_kernel.c
 C_SOURCES += graph/src/graph.c graph/src/context.c graph/src/window.c graph/src/system.c graph/src/selftest.c graph/backends/framebuffer_backend.c
+C_SOURCES += proc/new.c proc/fork.c proc/exec.c proc/spawn.c proc/exit.c proc/tty.c  # process lifecycle and terminal queues
 C_SOURCES += driver/keyboard.c  # 添加键盘驱动
 C_SOURCES += driver/vbe.c  # 添加 VBE 驱动
 C_SOURCES += driver/gpu/intel_gpu.c  # Intel HD 620 safe PCI probe
@@ -123,7 +124,7 @@ OFFSET_GEN = gen_asm_offsets
 OFFSET_HEADER = task_offsets.s
 
 # 默认目标（依赖自动生成的偏移量文件）
-all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop ai ai-probe
+all: $(OFFSET_HEADER) $(TARGET) $(RAW_TARGET) desktop longrun ai ai-probe
 
 opengl-test:
 	+$(MAKE) -C opengl gl_test.elf
@@ -184,6 +185,9 @@ ai-inference:
 ai-probe:
 	+$(MAKE) -C ai/probe gguf_probe.elf
 
+longrun:
+	+$(MAKE) -C test/longrun longrun.elf
+
 $(TARGET): $(OBJECTS) linker/os.ld
 	$(LD) $(LDFLAGS) -o $@ $(OBJECTS)
 	@echo "Linked: $@"
@@ -210,6 +214,10 @@ net/wifi/firmware/atheros/fw-5.o:
 	$(AS) $(ASFLAGS) -c $< -o $@
 	@echo "Assembled: $<"
 
+# task_impl.s includes generated structure offsets.  Make this an explicit
+# prerequisite so clean parallel builds generate the file before assembling it.
+task_impl.o: $(OFFSET_HEADER)
+
 clean:
 	+$(MAKE) -C hillsonOs_desktop clean
 	+$(MAKE) -C opengl clean
@@ -221,7 +229,7 @@ clean:
 	rm -f $(OBJECTS) $(TARGET) $(RAW_TARGET) *.o *~ *.map *.iso $(OFFSETcalc) $(OFFSET_GEN) $(OFFSET_HEADER)
 	@echo "Cleaned object files and binaries"
 
-.PHONY: all desktop lvglanet ai ai-agent ai-inference ai-probe graph-objects opengl-test clean help
+.PHONY: all desktop lvglanet longrun ai ai-agent ai-inference ai-probe graph-objects opengl-test clean help
 
 help:
 	@echo "可用目标:"

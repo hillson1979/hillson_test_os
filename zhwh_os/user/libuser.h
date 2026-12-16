@@ -21,6 +21,9 @@
 #define SYS_CLOSE 21
 #define SYS_READ 22
 #define SYS_LSEEK 23
+#define SYS_TTY_CREATE 98
+#define SYS_TTY_READ 99
+#define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
 void *sbrk(int increment);
 #define SYS_GET_TIME 89
@@ -38,6 +41,7 @@ unsigned int time_seconds(void);
 #define SYS_WIFI_LOAD_FIRMWARE 40 // WiFi 固件加载（完整）
 #define SYS_WIFI_CONNECT_LOG 54
 #define SYS_USB_LOG_PAGE 90
+#define SYS_EXECV 41
 #define SYS_NET_RECV_UDP 53    // 🔥 接收 UDP 数据
 //#define SYS_EXECV 41     // execv 系统调用（暂时禁用）
 #define SYS_LSPCI 42      // 🔥 新增：列出 PCI 设备
@@ -119,6 +123,9 @@ void yield(void);
 int open(const char *pathname, int flags);
 int close(int fd);
 int read(int fd, char *buf, int len);
+int tty_create(void);
+int tty_bind(int tty_id);
+int tty_read(int tty_id, char *buf, int capacity);
 int lseek(int fd, int offset, int whence);
 
 // 工作目录系统调用
@@ -127,6 +134,7 @@ int getcwd(char *buf, int size);
 // 字符 I/O 系统调用
 int sys_getchar(void);
 void sys_putchar(char c);
+int task_state(int pid);
 
 // 网络系统调用
 int net_ping(const char *ip_addr);  // Ping 指定的 IP 地址（使用默认设备）

@@ -5,11 +5,11 @@
 #include "../ai/agent/include/agent.h"
 #include "../ai/agent/include/orchestrator.h"
 #include "../ai/inference/include/transformer.h"
+#include "../ai/agent/include/ebpf.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
-#include "libuser_minimal.h"
-unsigned int time_seconds(void);
+#include "libuser.h"
 }
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
@@ -20,6 +20,9 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 static char g_aiGatewayIP[16];
 static uint32_t g_aiRequestId;
 static int g_aiLastNetError;
+static int text_equal(const char *a, const char *b);
+static int orch_status_agent(const char *input, char *out, uint32_t cap);
+static int orch_diagnostic_agent(const char *input, char *out, uint32_t cap);
 
 static int ai_wifi_status()
 {
@@ -109,9 +112,12 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     for (int i = 0; i < prompt_len; ++i) request[8 + i] = prompt[i];
 
     g_aiLastNetError = 0;
-    if (ai_wifi_status() != 8) return -6;
-    if (ai_net_set_device("wlan1") < 0) return -6;
-    if (ai_net_bind_udp(AI_GATEWAY_REPLY_PORT) < 0) return -3;
+    int wifi = ai_wifi_status();
+    if (wifi != 8) { g_aiLastNetError = wifi; return -6; }
+    int dev_rc = ai_net_set_device("wlan1");
+    if (dev_rc < 0) { g_aiLastNetError = dev_rc; return -6; }
+    int bind_rc = ai_net_bind_udp(AI_GATEWAY_REPLY_PORT);
+    if (bind_rc < 0) { g_aiLastNetError = bind_rc; return -3; }
     /* The kernel currently exposes one UDP receive slot.  Consume any late
      * reply from the previous request before sending a new request ID. */
     for (int stale = 0; stale < 8; ++stale) {
@@ -126,9 +132,9 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
     }
 
     /* UDP has no connect timeout: pump RX and desktop input for a bounded
-     * two minutes, checking the single kernel datagram slot once per second. */
+     * three minutes, checking the single kernel datagram slot once per second. */
     uint32_t start = time_seconds();
-    for (int elapsed = 0; elapsed < 120; ++elapsed) {
+    for (int elapsed = 0; elapsed < 180; ++elapsed) {
         ai_net_poll_rx();
         int n = ai_net_recv_udp(packet, AI_GATEWAY_PACKET_MAX);
         if (n >= 8 && packet[0] == 'H' && packet[1] == 'A' &&
@@ -146,6 +152,40 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
             __asm__ volatile("int $0x80" : : "a"(3) : "memory", "cc");
     }
     return -5;
+}
+
+/* Remote Granite may request only these registered, read-only local agents.
+ * Never interpret model output as a shell command or arbitrary syscall. */
+static int ai_run_remote_agent(const char *name, char *result, uint32_t cap)
+{
+    if (!text_equal(name, "system_status") &&
+        !text_equal(name, "memory_check")) return -1;
+    return ai_orch_run_agent(name, "", result, cap);
+}
+
+static int ai_find_agent_call(const char *text, char *name, uint32_t cap)
+{
+    static const char marker[] = "[[CALL:";
+    const char *p = text;
+    while (*p) {
+        uint32_t i = 0;
+        while (marker[i] && p[i] == marker[i]) ++i;
+        if (!marker[i]) {
+            p += i;
+            const char *start = p;
+            while (*p && *p != ']' && *p != ':' && *p != ' ' && *p != '\n') ++p;
+            uint32_t n = (uint32_t)(p - start);
+            if (*p == ']' && p[1] == ']' && n > 0 && n < cap) {
+                for (uint32_t j = 0; j < n; ++j) name[j] = start[j];
+                name[n] = 0;
+                if (text_equal(name, "system_status") ||
+                    text_equal(name, "memory_check")) return 1;
+            }
+        } else {
+            ++p;
+        }
+    }
+    return 0;
 }
 
 static int read_ai_log(char *buffer, uint32_t capacity)
@@ -172,15 +212,21 @@ static int orch_status_agent(const char *, char *out, uint32_t cap)
 {
     struct ai_mem_stats st;
     if (!out || cap < 2 || ai_get_mem_stats(&st) != 0) return -1;
-    const char *prefix = "Memory status OK: total=";
+    const char *prefix = "Memory pages total=";
     uint32_t n = 0;
     while (*prefix && n + 1 < cap) out[n++] = *prefix++;
-    char rev[12]; int k = 0;
-    uint32_t v = st.total_pages;
-    do { rev[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 11);
-    while (k && n + 1 < cap) out[n++] = rev[--k];
-    if (n + 1 < cap) out[n++] = ' ';
-    if (n + 1 < cap) out[n++] = 'p';
+    const uint32_t values[] = { st.total_pages, st.free_pages, st.used_pages };
+    const char *labels[] = { " free=", " used=", "" };
+    for (uint32_t item = 0; item < 3 && n + 1 < cap; ++item) {
+        char rev[12]; int k = 0;
+        uint32_t v = values[item];
+        do { rev[k++] = (char)('0' + v % 10); v /= 10; } while (v && k < 11);
+        while (k && n + 1 < cap) out[n++] = rev[--k];
+        if (item < 2) {
+            const char *label = labels[item];
+            while (*label && n + 1 < cap) out[n++] = *label++;
+        }
+    }
     out[n] = 0;
     return 0;
 }
@@ -201,6 +247,7 @@ static int orch_diagnostic_agent(const char *, char *out, uint32_t cap)
 static int g_orchestratorReady = 0;
 static uint32_t g_lastOrchTask = 0;
 static QIAssistant *g_aiAssistant = 0;
+static QIAssistant *g_aiWindow = 0;
 
 static void ai_load_progress(uint32_t percent)
 {
@@ -245,14 +292,21 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_bgColor = 0x00101824;
     m_outputLen = 0;
     m_commandLen = 0;
+    m_commandCursor = 0;
+    m_historyCount = 0;
+    m_historyIndex = -1;
+    for (int i = 0; i < 20; ++i) m_history[i][0] = 0;
     m_scrollOffset = 0;
     m_loadPercent = 0;
     m_loadActive = false;
     m_chatMode = false;
     m_liveLogLen = 0;
+    m_lastEbpfRun = time_seconds();
+    m_ttyId = tty_create();
     m_liveLog[0] = 0;
     m_output[0] = 0;
     m_command[0] = 0;
+    g_aiWindow = this;
     appendLine("HILLSON OS AI ASSISTANT 0.1");
     appendLine("Native desktop panel | i386 user space");
     appendLine("Model file: `ai file load --test SIZE` tests USB; `--all` loads it");
@@ -267,7 +321,70 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     append("> ");
 }
 
-QIAssistant::~QIAssistant() {}
+QIAssistant::~QIAssistant() { if (g_aiWindow == this) g_aiWindow = 0; }
+
+static int ai_append_decimal(char *out, int used, int value, int cap)
+{
+    char digits[12];
+    unsigned int v = (unsigned int)value;
+    int n = 0;
+    do { digits[n++] = (char)('0' + v % 10u); v /= 10u; } while (v && n < (int)sizeof(digits));
+    while (n && used < cap) out[used++] = digits[--n];
+    return used;
+}
+
+void QIAssistant::runEbpfAgent(bool automatic)
+{
+    struct ai_ebpf_event event;
+    char report[1100];
+    int used = 0, count = 0, rc;
+    const char *p = automatic ? "periodic eBPF-Lite; " : "manual eBPF-Lite; ";
+    while (*p && used < (int)sizeof(report) - 1) report[used++] = *p++;
+    ai_ebpf_report();
+    rc = ai_ebpf_selftest();
+    p = rc == 0 ? "selftest=PASS; " : "selftest=FAIL; ";
+    while (*p && used < (int)sizeof(report) - 1) report[used++] = *p++;
+    while (count < 48 && used < (int)sizeof(report) - 24) {
+        rc = ai_ebpf_read_kernel_event(&event);
+        if (rc <= 0) break;
+        if (count) { report[used++] = '|'; report[used++] = ' '; }
+        p = "syscall="; while (*p) report[used++] = *p++;
+        used = ai_append_decimal(report, used, (int)event.arg0, (int)sizeof(report) - 1);
+        ++count;
+    }
+    if (!count) { p = "kernel_events=none"; while (*p && used < (int)sizeof(report) - 1) report[used++] = *p++; }
+    report[used] = 0;
+    if (!automatic) {
+        appendLine("[ai agent] eBPF-Lite verifier/interpreter command executed.");
+        appendLine("[ai agent] Program self-test uses synthetic IRQ/scheduler events.");
+        appendLine("[ai agent] Kernel module supplies a bounded syscall-entry event queue.");
+        appendLine("[ai agent] Kernel does not execute uploaded eBPF bytecode.");
+        append("[ai agent] "); appendLine(report);
+    }
+    if (!g_aiGatewayIP[0]) {
+        if (!automatic) appendLine("[ai agent] Remote log not sent: configure ai agent server first.");
+        return;
+    }
+    rc = ai_net_set_device("wlan1");
+    if (rc >= 0) rc = ai_net_send_udp(g_aiGatewayIP, 7778, report, used);
+    if (!automatic) {
+        if (rc < 0) { append("[ai agent] Remote eBPF log send failed, error="); appendNumber((uint32_t)(-rc)); appendLine(""); }
+        else appendLine("[ai agent] Telemetry sent to remote_log.py at UDP 7778.");
+    }
+}
+
+void QIAssistant::periodicAgent()
+{
+    uint32_t now = time_seconds();
+    if ((uint32_t)(now - m_lastEbpfRun) < 600U) return;
+    m_lastEbpfRun = now;
+    runEbpfAgent(true);
+}
+
+extern "C" void aiassistant_periodic(void)
+{
+    if (g_aiWindow) g_aiWindow->periodicAgent();
+}
 
 void QIAssistant::append(const char *s)
 {
@@ -320,9 +437,13 @@ void QIAssistant::showHelp()
     appendLine("  note TEXT  - save a note in /ai_memory.log");
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
-    appendLine("  api server IPv4 - set Granite host bridge address");
+    appendLine("  ai agent server IPv4 - set Granite host bridge address");
+    appendLine("  ai agent ask TEXT - ask Granite as a local read-only Agent");
+    appendLine("  ai agent ebpf - run the eBPF-Lite safety sample");
+    appendLine("  api server IPv4 - alias for ai agent server");
     appendLine("  ask TEXT   - ask Granite and enter ask> conversation mode");
     appendLine("  exit       - leave ask> conversation mode");
+    appendLine("  Granite may call read-only system_status/memory_check agents");
     appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
@@ -396,26 +517,58 @@ void QIAssistant::askGranite(const char *prompt)
         return;
     }
     char answer[1200];
-    appendLine("[API] Sending prompt to Granite host (120s timeout)...");
-    desktop_ai_load_pump(0, 1);
-    int rc = ai_ask_gateway(prompt, answer, sizeof(answer));
-    if (rc >= 0) {
-        appendLine("[AI]");
-        appendLine(answer);
-    } else if (rc == -2) {
-        appendLine("[API] Prompt is empty or exceeds 504 bytes.");
-    } else if (rc == -3) {
-        appendLine("[API] Could not bind UDP reply port 45001.");
-    } else if (rc == -6) {
-        appendLine("[API] Wi-Fi is not connected. Run wifi connect, then wifi status.");
-    } else if (rc == -4) {
-        append("[API] UDP send failed, kernel error=");
-        if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
-        else appendNumber((uint32_t)g_aiLastNetError);
-        appendLine("");
-    } else {
-        appendLine("[API] Relay timed out; verify relay IP and service.");
+    char agent_name[32];
+    char agent_result[AI_ORCH_RESULT_MAX];
+    char continuation[256];
+    const char *next_prompt = prompt;
+    int tool_calls = 0;
+    appendLine("[ai agent] request sent to Granite; waiting up to 180 seconds...");
+    for (int round = 0; round < 4; ++round) {
+        desktop_ai_load_pump(0, 1);
+        int rc = ai_ask_gateway(next_prompt, answer, sizeof(answer));
+        if (rc < 0) {
+            if (round == 0 && rc == -2) appendLine("[API] Prompt is empty or exceeds 504 bytes.");
+            else if (rc == -3) appendLine("[API] Could not bind UDP reply port 45001.");
+            else if (rc == -6) {
+                append("[API] Wi-Fi/device setup failed (status/result=");
+                if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
+                else appendNumber((uint32_t)g_aiLastNetError);
+                appendLine("). Check wifi status and wlan1 enumeration.");
+            }
+            else if (rc == -4) {
+                append("[API] UDP send failed, kernel error=");
+                if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
+                else appendNumber((uint32_t)g_aiLastNetError);
+                appendLine("");
+                appendLine("[API] Check bridge IP, wlan1 selection, and same-LAN reachability.");
+            } else appendLine("[API] Relay timed out; verify relay IP and service.");
+            return;
+        }
+        if (!ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
+            appendLine("[ai agent] Granite response received:");
+            appendLine(answer);
+            return;
+        }
+        if (tool_calls >= 3) {
+            appendLine("[Agent] Tool-call limit reached; no additional action was run.");
+            return;
+        }
+        ++tool_calls;
+        append("[ai agent] Granite requested local agent: "); append(agent_name); appendLine("");
+        agent_result[0] = 0;
+        if (ai_run_remote_agent(agent_name, agent_result, sizeof(agent_result)) != 0) {
+            appendLine("[Agent] Tool failed; refusing further tool calls.");
+            return;
+        }
+        const char *prefix = "Agent result: ";
+        int n = 0;
+        while (*prefix && n < (int)sizeof(continuation) - 1) continuation[n++] = *prefix++;
+        for (int i = 0; agent_result[i] && n < (int)sizeof(continuation) - 1; ++i)
+            continuation[n++] = agent_result[i];
+        continuation[n] = 0;
+        next_prompt = continuation;
     }
+    appendLine("[Agent] Reached the maximum of 3 tool calls for one turn.");
 }
 
 void QIAssistant::executeCommand()
@@ -425,6 +578,18 @@ void QIAssistant::executeCommand()
     const char *cmd = m_command;
     while (*cmd == ' ') ++cmd;
 
+    if (*cmd) {
+        int slot = m_historyCount % 20;
+        int i = 0;
+        while (cmd[i] && i < (int)sizeof(m_history[slot]) - 1) {
+            m_history[slot][i] = cmd[i];
+            ++i;
+        }
+        m_history[slot][i] = 0;
+        ++m_historyCount;
+        m_historyIndex = -1;
+    }
+
     if (m_chatMode) {
         if (text_equal(cmd, "exit")) {
             m_chatMode = false;
@@ -433,6 +598,7 @@ void QIAssistant::executeCommand()
             askGranite(cmd);
         }
         m_commandLen = 0;
+        m_commandCursor = 0;
         m_command[0] = 0;
         append(m_chatMode ? "ask> " : "> ");
         return;
@@ -539,10 +705,12 @@ void QIAssistant::executeCommand()
             append("/"); appendNumber(info.step_count); appendLine("");
             if (info.result[0]) appendLine(info.result);
         }
-    } else if (ai_starts_with(cmd, "api server ")) {
-        const char *ip = cmd + 11;
+    } else if (ai_starts_with(cmd, "ai agent server ") ||
+               ai_starts_with(cmd, "api server ")) {
+        int prefix_len = ai_starts_with(cmd, "ai agent server ") ? 16 : 11;
+        const char *ip = cmd + prefix_len;
         if (!ai_valid_ipv4(ip)) {
-            appendLine("[API] Usage: api server <relay IPv4>");
+            appendLine("[API] Usage: ai agent server <bridge IPv4>");
         } else {
             int i = 0;
             while (ip[i] && i < (int)sizeof(g_aiGatewayIP) - 1) {
@@ -550,50 +718,33 @@ void QIAssistant::executeCommand()
                 ++i;
             }
             g_aiGatewayIP[i] = 0;
-            append("[API] LAN relay set to "); appendLine(g_aiGatewayIP);
+            append("[API] Granite Agent bridge set to "); appendLine(g_aiGatewayIP);
         }
+    } else if (text_equal(cmd, "ai agent ebpf")) {
+        m_lastEbpfRun = time_seconds();
+        runEbpfAgent(false);
+    } else if (text_equal(cmd, "ai agent")) {
+        appendLine("[ai agent] Remote Granite plus local read-only Agent.");
+        appendLine("[ai agent] Commands: ai agent server IPv4 | ai agent ask TEXT | ai agent ebpf");
+        appendLine("[ai agent] Kernel syscall events are sampled every 10 minutes.");
+    } else if (ai_starts_with(cmd, "ai agent ask ")) {
+        const char *prompt = cmd + 13;
+        while (*prompt == ' ') ++prompt;
+        if (!*prompt) appendLine("[Usage] ai agent ask <question>");
+        else if (!g_aiGatewayIP[0])
+            appendLine("[API] Set bridge first: ai agent server <bridge IPv4>");
+        else askGranite(prompt);
     } else if (ai_starts_with(cmd, "ask ")) {
         if (!g_aiGatewayIP[0]) {
-            appendLine("[API] Set relay first: api server <relay IPv4>");
+            appendLine("[API] Set bridge first: ai agent server <bridge IPv4>");
         } else {
             m_chatMode = true;
-            char answer[1200];
-            appendLine("[API] Sending prompt to Granite host (120s timeout)...");
-            desktop_ai_load_pump(0, 1);
-            int rc = ai_ask_gateway(cmd + 4, answer, sizeof(answer));
-            if (rc >= 0) {
-                appendLine("[AI]");
-                appendLine(answer);
-            } else if (rc == -2) {
-                appendLine("[API] Prompt is empty or exceeds 504 bytes.");
-            } else if (rc == -3) {
-                appendLine("[API] Could not bind UDP reply port 45001.");
-            } else if (rc == -6) {
-                appendLine("[API] Wi-Fi is not connected.");
-                appendLine("[API] In the main terminal run: wifi connect <SSID> <password>");
-                appendLine("[API] Then verify: wifi status");
-            } else if (rc == -4) {
-                append("[API] UDP send failed, kernel error=");
-                if (g_aiLastNetError < 0) {
-                    append("-");
-                    appendNumber((uint32_t)(-g_aiLastNetError));
-                } else {
-                    appendNumber((uint32_t)g_aiLastNetError);
-                }
-                appendLine("");
-                if (g_aiLastNetError == -19)
-                    appendLine("[API] Wi-Fi link/device is unavailable; reconnect first.");
-                else if (g_aiLastNetError == -1)
-                    appendLine("[API] No route or ARP reply. Verify DHCP, subnet, relay IP and host firewall.");
-                else
-                    appendLine("[API] Check wifi status, DHCP address and USB/network log.");
-            } else {
-                appendLine("[API] Relay timed out; verify relay IP and service.");
-            }
+            askGranite(cmd + 4);
         }
     } else if (*cmd) appendLine("Unknown command. Type help.");
 
     m_commandLen = 0;
+    m_commandCursor = 0;
     m_command[0] = 0;
     append(m_chatMode ? "ask> " : "> ");
 }
@@ -605,29 +756,54 @@ bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)
         return true;
     }
     if (qtKey == Qt::Key_Backspace) {
-        if (m_commandLen > 0) {
+        if (m_commandCursor > 0) {
+            for (int i = m_commandCursor - 1; i < m_commandLen - 1; ++i)
+                m_command[i] = m_command[i + 1];
             --m_commandLen;
+            --m_commandCursor;
             m_command[m_commandLen] = 0;
-            if (m_outputLen > 0) {
-                --m_outputLen;
-                m_output[m_outputLen] = 0;
-            }
         }
         return true;
     }
+    if (qtKey == Qt::Key_Delete) {
+        if (m_commandCursor < m_commandLen) {
+            for (int i = m_commandCursor; i < m_commandLen - 1; ++i)
+                m_command[i] = m_command[i + 1];
+            --m_commandLen;
+            m_command[m_commandLen] = 0;
+        }
+        return true;
+    }
+    if (qtKey == Qt::Key_Left) { if (m_commandCursor > 0) --m_commandCursor; return true; }
+    if (qtKey == Qt::Key_Right) { if (m_commandCursor < m_commandLen) ++m_commandCursor; return true; }
     if (qtKey == Qt::Key_Up) {
-        if (m_scrollOffset > 0) --m_scrollOffset;
+        if (m_historyCount > 0) {
+            if (m_historyIndex < 0) m_historyIndex = m_historyCount - 1;
+            else if (m_historyIndex > 0) --m_historyIndex;
+            const char *h = m_history[m_historyIndex % 20];
+            int n = 0; while (h[n] && n < (int)sizeof(m_command) - 1) { m_command[n] = h[n]; ++n; }
+            m_command[n] = 0; m_commandLen = m_commandCursor = n;
+        } else if (m_scrollOffset > 0) --m_scrollOffset;
         return true;
     }
     if (qtKey == Qt::Key_Down) {
-        ++m_scrollOffset;
+        if (m_historyIndex >= 0) {
+            ++m_historyIndex;
+            if (m_historyIndex >= m_historyCount) {
+                m_historyIndex = -1; m_commandLen = m_commandCursor = 0; m_command[0] = 0;
+            } else {
+                const char *h = m_history[m_historyIndex % 20];
+                int n = 0; while (h[n] && n < (int)sizeof(m_command) - 1) { m_command[n] = h[n]; ++n; }
+                m_command[n] = 0; m_commandLen = m_commandCursor = n;
+            }
+        } else ++m_scrollOffset;
         return true;
     }
     if (unicode >= 32 && unicode <= 126 && m_commandLen < (int)sizeof(m_command) - 1) {
-        m_command[m_commandLen++] = (char)unicode;
+        for (int i = m_commandLen; i > m_commandCursor; --i) m_command[i] = m_command[i - 1];
+        m_command[m_commandCursor++] = (char)unicode;
+        ++m_commandLen;
         m_command[m_commandLen] = 0;
-        char t[2] = { (char)unicode, 0 };
-        append(t);
         return true;
     }
     return false;
@@ -769,7 +945,15 @@ void QIAssistant::paintEvent(QPainter *painter)
     painter->setColor(0x00FFFFFF);
     painter->setColor(0x0000FF80);
     painter->drawText(x + 8, y + m_h - 14, ">");
-    painter->drawText(x + 20, y + m_h - 14, m_command);
+    /* Draw both sides explicitly so inserted characters and the caret share
+     * the same character-cell position. */
+    int commandVisible = m_commandLen < 80 ? m_commandLen : 80;
+    for (int i = 0; i < commandVisible; ++i) {
+        char ch[2] = {m_command[i], 0};
+        painter->drawText(x + 20 + i * 8, y + m_h - 14, ch);
+    }
+    int caret_col = m_commandCursor < 80 ? m_commandCursor : 80;
+    painter->fillRect(x + 20 + caret_col * 8, y + m_h - 15, 2, 10);
 }
 
 QDesktopWindow *createAIAssistantApp(QDesktop *desktop)

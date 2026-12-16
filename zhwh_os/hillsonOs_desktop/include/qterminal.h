@@ -22,6 +22,9 @@ public:
 
     bool keyPress(int scancode, bool shift);
     bool keyPressQt(int qtKey, int unicode, bool shift);
+    bool periodic();
+    bool hasRunningExec() const { return m_execPid >= 0; }
+    void cancelExec();
     void scrollUp();
     void scrollDown();
 
@@ -36,14 +39,19 @@ private:
     int   m_bufMax;
     char  m_cmdBuf[256];
     int   m_cmdLen;
+    int   m_cmdCursor;
     int   m_scrollOffset;
     char  m_history[20][256];  // command history
     int   m_histCount;
     int   m_histIdx;
     bool  m_usbLogPaging;
     int   m_usbLogOffset;
+    int   m_ttyId;
+    int   m_execPid;
 
     void showUsbLogPage();
+    bool drainTtyOutput();
+    void runAgentAsk(const char *prompt);
 };
 
 #endif // QTERMINAL_H

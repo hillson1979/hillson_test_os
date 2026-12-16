@@ -132,7 +132,7 @@ typedef struct task_t {
 	uint32_t                entry;
         uint32_t                time_slice;
         uint64_t                vruntime;
-        struct llist_header *sched_node;  // 调度链表节点
+        struct llist_header *sched_node;
         struct haybed sleep;
         struct task_mm* mm;
         struct thread_group *thread_group;
@@ -157,6 +157,8 @@ typedef struct task_t {
         // 这是预分配的内存区域，不是在栈上临时构建的
         // 布局：[eip][cs][eflags][esp][ss]
         uint32_t iret_frame[5];
+        int                     tty_id;
+        struct llist_header sched_node_storage;
 } task_t;
 
 
@@ -207,6 +209,10 @@ void task_to_user_mode_with_task(struct task_t *task);  // 参数通过 task 指
 __attribute__((noinline)) void task_to_user_mode_with_task_wrapper(struct task_t *task);  // C包装函数
 
 void ok_here();
-void do_exit(int code);
+void do_exit(int code);task_t* do_fork(void);
+int do_execv(const char *path, char *const argv[], struct trapframe *tf);
+int do_spawn(const char *path, const char *arg, struct trapframe *tf);
+int do_task_state(pid_t pid);
+int do_task_cancel(pid_t pid);
 
 #endif /* _TASK_H */

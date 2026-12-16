@@ -43,15 +43,16 @@ CLASSPATH_SRC = classpath/java_lang.c \
                 classpath/java_io.c \
                 classpath/java_net.c
 
-# 所有源文件 (含 syscalls.S 汇编)
+# 所有源文件
+# 系统调用包装 (sys_putchar/sys_getchar) 已由 ../user/libuser.o 提供，
+# 不再依赖已删除的 ../test/syscalls.S
 ALL_SRC = $(PORT_SRC) $(JVM_SRC) $(CLASSPATH_SRC) main.c
-ALL_ASM = ../test/syscalls.S
 
 # 对象文件
-OBJS = $(ALL_SRC:.c=.o) $(notdir $(ALL_ASM:.S=.o))
+OBJS = $(ALL_SRC:.c=.o)
 
-# libuser + 系统调用桩
-LIBUSER_OBJ  = ../user/libuser.o
+# libuser (单独编译一份不带 _start 的，jvm main.c 自带入口)
+LIBUSER_OBJ  = build/libuser.o
 
 # 额外依赖
 EXTRA_OBJS = $(LIBUSER_OBJ)
@@ -81,9 +82,11 @@ vpath %.S ../test
 	$(CC) $(ASFLAGS) -c $< -o $@
 	@echo "Assembled: $<"
 
-# 确保 libuser 已编译
-$(LIBUSER_OBJ):
-	$(MAKE) -C ../user libuser.o
+# 单独编译 libuser（LIBUSER_NO_START 去掉 _start，避免与 main.c 冲突）
+$(LIBUSER_OBJ): ../user/libuser.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DLIBUSER_NO_START -c $< -o $@
+	@echo "Compiled: $< (no _start)"
 
 test: $(TARGET)
 	@echo "=== Compiling Java test programs ==="

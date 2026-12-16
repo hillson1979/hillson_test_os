@@ -12,7 +12,8 @@
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
-#include "libuser_minimal.h"
+#include "libuser.h"
+#include "../ai/agent/include/agent.h"
 int lsdisk(const char *path, char *buf, int max);
 int lspci(void);
 int net_ifconfig(void);
@@ -24,20 +25,137 @@ int net_ifup(const char *dev);
 int net_arp(const char *dev, int scan);
 int net_dump_regs(const char *dev);
 int net_send_udp(const char *ip, int port, const char *data, int len);
+int net_bind_udp(int port);
+int net_recv_udp(char *buf, int len);
+int net_poll_rx(void);
 int wifi_scan(void);
 int wifi_connect(const char *ssid, const char *password);
 int wifi_disconnect(void);
 int execv(const char *path, char *const argv[]);
-int spawn(const char *path, const char *arg);
-void yield(void);
-int open(const char *path, int flags);
-int close(int fd);
-int read(int fd, char *buf, int len);
-void exit(int code);
 }
+extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
 #define TERM_BUF_MAX 131072
 static QDesktop *g_terminalDesktop;
+static char g_agentGatewayIP[16];
+static unsigned int g_agentRequestId;
+
+static void decstr(int v, char *out);
+
+static bool term_equal(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b && *a == *b) { ++a; ++b; }
+    return *a == 0 && *b == 0;
+}
+
+static bool term_valid_ipv4(const char *ip) {
+    int octets = 0;
+    while (ip && *ip) {
+        int value = 0, digits = 0;
+        while (*ip >= '0' && *ip <= '9') {
+            value = value * 10 + (*ip++ - '0');
+            if (value > 255) return false;
+            ++digits;
+        }
+        if (!digits) return false;
+        ++octets;
+        if (*ip == '.') ++ip;
+        else return *ip == 0 && octets == 4;
+    }
+    return false;
+}
+
+static bool term_agent_call(const char *text, char *name, int cap) {
+    const char *marker = "[[CALL:";
+    while (*text) {
+        int i = 0;
+        while (marker[i] && text[i] == marker[i]) ++i;
+        if (!marker[i]) {
+            text += i;
+            const char *start = text;
+            while (*text && *text != ']' && *text != ' ' && *text != '\n') ++text;
+            int n = (int)(text - start);
+            if (*text == ']' && text[1] == ']' && n > 0 && n < cap) {
+                for (int j = 0; j < n; ++j) name[j] = start[j];
+                name[n] = 0;
+                return term_equal(name, "system_status") || term_equal(name, "memory_check");
+            }
+        } else ++text;
+    }
+    return false;
+}
+
+static int terminal_gateway_request(const char *prompt, char *reply, int cap) {
+    char tx[512], rx[1400];
+    int len = 0;
+    while (prompt[len] && len < 504) ++len;
+    if (!len || prompt[len]) return -2;
+    tx[0]='H'; tx[1]='A'; tx[2]='I'; tx[3]='1';
+    unsigned int id = ++g_agentRequestId;
+    tx[4]=(char)(id>>24); tx[5]=(char)(id>>16); tx[6]=(char)(id>>8); tx[7]=(char)id;
+    for (int i=0;i<len;i++) tx[8+i]=prompt[i];
+    int wifi;
+    __asm__ volatile("int $0x80":"=a"(wifi):"a"(35):"memory","cc");
+    if (wifi != 8) return -6;
+    if (net_set_device("wlan1") < 0 || net_bind_udp(45001) < 0) return -3;
+    for (int i=0;i<8;i++) if (net_recv_udp(rx,sizeof(rx)) < 0) break;
+    int sent=net_send_udp(g_agentGatewayIP,7777,tx,len+8);
+    if (sent < 0) return -4;
+    unsigned int start=time_seconds();
+    for (int sec=0;sec<180;sec++) {
+        (void)net_poll_rx();
+        int n=net_recv_udp(rx,sizeof(rx));
+        if (n>=8 && rx[0]=='H' && rx[1]=='A' && rx[2]=='I' && rx[3]=='1' &&
+            rx[4]==tx[4] && rx[5]==tx[5] && rx[6]==tx[6] && rx[7]==tx[7]) {
+            int out=n-8; if(out>=cap) out=cap-1;
+            for(int i=0;i<out;i++) reply[i]=rx[8+i];
+            reply[out]=0; return out;
+        }
+        unsigned int now=time_seconds();
+        desktop_ai_load_pump(0, sec == 0);
+        while ((unsigned int)(now-start) < (unsigned int)(sec+1)) {
+            desktop_ai_load_pump(0, 0);
+            now=time_seconds();
+        }
+    }
+    return -5;
+}
+
+static int terminal_run_readonly_agent(const char *name, char *out, int cap) {
+    struct ai_mem_stats st;
+    if (ai_get_mem_stats(&st) != 0) return -1;
+    if (term_equal(name,"system_status")) {
+        char a[16],b[16],c[16]; decstr((int)st.total_pages,a); decstr((int)st.free_pages,b); decstr((int)st.used_pages,c);
+        int n=0; const char *p="Memory pages total="; while(*p && n<cap-1)out[n++]=*p++;
+        p=a; while(*p&&n<cap-1)out[n++]=*p++; p=" free="; while(*p&&n<cap-1)out[n++]=*p++;
+        p=b; while(*p&&n<cap-1)out[n++]=*p++; p=" used="; while(*p&&n<cap-1)out[n++]=*p++;
+        p=c; while(*p&&n<cap-1)out[n++]=*p++; out[n]=0; return 0;
+    }
+    if (term_equal(name,"memory_check")) {
+        const char *p=(st.total_pages && st.free_pages*10u>=st.total_pages) ?
+            "Diagnostic passed: free memory threshold OK" : "Diagnostic warning: low or unavailable memory";
+        int n=0; while(*p && n<cap-1)out[n++]=*p++; out[n]=0;
+        return st.total_pages && st.free_pages*10u>=st.total_pages ? 0 : 1;
+    }
+    return -1;
+}
+
+void QTerminal::runAgentAsk(const char *prompt) {
+    if (!g_agentGatewayIP[0]) { appendOutput("Agent bridge not set. Use: ai agent server <IPv4>\n"); return; }
+    char answer[1200], tool[32], result[160], followup[256];
+    const char *next=prompt;
+    for(int calls=0;calls<=3;calls++) {
+        appendOutput(calls ? "[ai agent] Local data returned to Granite...\n" : "[ai agent] Asking remote Granite (timeout 180s)...\n");
+        int rc=terminal_gateway_request(next,answer,sizeof(answer));
+        if(rc<0) { appendOutput(rc==-6?"Wi-Fi disconnected.\n":rc==-5?"Granite bridge timed out.\n":"Agent UDP request failed.\n"); return; }
+        if(!term_agent_call(answer,tool,sizeof(tool))) { appendOutput("Granite: "); appendOutput(answer); appendOutput("\n"); return; }
+        if(calls==3) { appendOutput("Agent tool-call limit reached.\n"); return; }
+        appendOutput("Running read-only local agent: "); appendOutput(tool); appendOutput("\n");
+        if(terminal_run_readonly_agent(tool,result,sizeof(result))!=0) { appendOutput("Local agent failed.\n"); return; }
+        const char *p="Agent result: "; int n=0; while(*p&&n<(int)sizeof(followup)-1)followup[n++]=*p++;
+        p=result; while(*p&&n<(int)sizeof(followup)-1)followup[n++]=*p++; followup[n]=0; next=followup;
+    }
+}
 
 // PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
 static char sc2a(int sc, bool sh) {
@@ -96,17 +214,59 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_bufMax = TERM_BUF_MAX;
     m_buf = new char[m_bufMax];
     m_buf[0] = 0; m_bufLen = 0;
-    m_cmdLen = 0; m_cmdBuf[0] = 0;
+    m_cmdLen = 0; m_cmdCursor = 0; m_cmdBuf[0] = 0;
     m_scrollOffset = 0;
     m_histCount = 0; m_histIdx = -1;
     m_usbLogPaging = false;
     m_usbLogOffset = 0;
+    m_ttyId = tty_create();
+    m_execPid = -1;
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
 }
 
 QTerminal::~QTerminal() { delete[] m_buf; }
+
+bool QTerminal::drainTtyOutput() {
+    if (m_ttyId < 0) return false;
+    bool received = false;
+    char chunk[513];
+    for (int pass = 0; pass < 16; ++pass) {
+        int n = tty_read(m_ttyId, chunk, 512);
+        if (n <= 0) break;
+        received = true;
+        chunk[n] = 0;
+        appendOutput(chunk);
+        if (n < 512) break;
+    }
+    return received;
+}
+
+bool QTerminal::periodic() {
+    if (m_execPid < 0) return false;
+
+    bool output_changed = drainTtyOutput();
+    int state = task_state(m_execPid);
+    if (state < 0 || state == 2) {
+        int pid = m_execPid;
+        m_execPid = -1;
+        appendOutput("\nexec finished (pid=");
+        char number[16]; decstr(pid, number); appendOutput(number);
+        appendOutput(state < 0 ? ", status unavailable)\n" : ", exited)\n");
+        return true;
+    }
+    return output_changed;
+}
+
+void QTerminal::cancelExec() {
+    if (m_execPid < 0) return;
+    int ret;
+    __asm__ volatile("int $0x80" : "=a"(ret)
+                     : "a"(102), "b"(m_execPid) : "memory", "cc");
+    appendOutput(ret == 0 ? "\nexec: cancel requested; waiting for child to yield\n" :
+                            "\nexec: cancel request failed\n");
+}
 
 void QTerminal::appendOutput(const char *s) {
     while (*s) {
@@ -173,11 +333,11 @@ void QTerminal::scrollDown() {
 }
 
 void QTerminal::executeCommand(const char *cmd) {
-    // Command is already echoed character-by-character in keyPressQt,
-    // so we just add a newline (no re-echo of cmd).
+    /* Commit the separately drawn editable line to output history. */
+    appendOutput(cmd);
     appendOutput("\n");
     runBuiltin(cmd);
-    m_cmdLen = 0; m_cmdBuf[0] = 0;
+    m_cmdLen = 0; m_cmdCursor = 0; m_cmdBuf[0] = 0;
     appendPrompt();
 }
 
@@ -230,6 +390,8 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  usb log display on|off - control USB log desktop output\n");
         appendOutput("  usb log save  - save USB driver log to /usb/USB.log\n");
         appendOutput("  ai start      - open the AI assistant window\n");
+        appendOutput("  ai agent server <IPv4> - set remote Granite bridge\n");
+        appendOutput("  ai agent ask <question> - run remote-backed local Agent\n");
         appendOutput("  ai log save   - save AI runtime log to /usb/AI.log\n");
         appendOutput("  usb status    - show asynchronous USB state\n");
         appendOutput("  ifconfig | net.if - show network interfaces\n");
@@ -245,6 +407,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  wifi connectlog <ssid> <password> - connect and page full USB log\n");
         appendOutput("  connectlog    - page through the last connect USB log\n");
         appendOutput("  exec <path>   - run ELF program\n");
+        appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
         return;
     }
     if (cmd[0]=='c' && cmd[1]=='l' && cmd[2]=='e' && cmd[3]=='a' && cmd[4]=='r') {
@@ -499,6 +662,28 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("Usage: usb init | usb status | usb log | usb log save\n");
         return;
     }
+    if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' && cmd[3]=='a' &&
+        cmd[4]=='g' && cmd[5]=='e' && cmd[6]=='n' && cmd[7]=='t' &&
+        cmd[8]==' ' ) {
+        const char *arg=cmd+9; while(*arg==' ') ++arg;
+        if (arg[0]=='s' && arg[1]=='e' && arg[2]=='r' && arg[3]=='v' &&
+            arg[4]=='e' && arg[5]=='r' && arg[6]==' ') {
+            const char *ip=arg+7; while(*ip==' ') ++ip;
+            if (!term_valid_ipv4(ip)) appendOutput("Usage: ai agent server <bridge IPv4>\n");
+            else {
+                int i=0; while(ip[i] && i<(int)sizeof(g_agentGatewayIP)-1) { g_agentGatewayIP[i]=ip[i]; ++i; }
+                g_agentGatewayIP[i]=0;
+                appendOutput("AI Agent bridge set to "); appendOutput(g_agentGatewayIP); appendOutput("\n");
+            }
+        } else if (arg[0]=='a' && arg[1]=='s' && arg[2]=='k' && arg[3]==' ') {
+            const char *prompt=arg+4; while(*prompt==' ') ++prompt;
+            if (!*prompt) appendOutput("Usage: ai agent ask <question>\n");
+            else runAgentAsk(prompt);
+        } else {
+            appendOutput("Usage: ai agent server <bridge IPv4> | ai agent ask <question>\n");
+        }
+        return;
+    }
     if (cmd[0]=='a' && cmd[1]=='i' && cmd[2]==' ' && cmd[3]=='l' &&
         cmd[4]=='o' && cmd[5]=='g') {
         const char *p = cmd + 6;
@@ -702,14 +887,28 @@ void QTerminal::runBuiltin(const char *cmd) {
         while (*a == ' ') a++;
         const char *cn = *a ? a : "HelloWorld";
         appendOutput("java "); appendOutput(cn); appendOutput("\n");
+        if (m_ttyId >= 0) (void)tty_bind(m_ttyId);
         int pid = spawn("/jvm.elf", cn);
-        if (pid > 0) {
+        if (pid >= 0) drainTtyOutput();
+        else appendOutput("spawn failed\n");
+#if 0 /* legacy /console.log scan removed in favor of the window PTY queue */
+        /* Some early process paths report the newly spawned task as pid 0
+         * even though the child is scheduled and runs correctly.  Treat
+         * zero as a valid spawn result; only a negative value is failure. */
+        if (pid >= 0) {
+            /* Java is asynchronous.  Return control to the desktop after
+             * one scheduling turn; the JVM may continue and exit later. */
             yield();
             /* è¯?console.log, åŒ¹é… [Interp] ldc æå–å­—ç¬¦ä¸?*/
             int fd = open("/console.log", 0);
-            if (fd != 0) {
-                char buf[4096]; int total = 0, n;
-                while (total < 4000 && (n = read(fd, buf + total, 4000 - total)) > 0) total += n;
+            appendOutput(fd >= 0 ? "[java] console.log opened\n" : "[java] console.log open failed\n");
+            if (fd >= 0) {
+                char buf[4096]; int total = 0;
+                /* One bounded snapshot read: do not loop in the desktop
+                 * command handler while a live console pseudo-file changes. */
+                int n = read(fd, buf, 4000);
+                if (n > 0) total = n;
+                appendOutput("[java] console.log read complete\n");
                 close(fd);
                 buf[total] = 0;
                 char *p = buf;
@@ -729,18 +928,69 @@ void QTerminal::runBuiltin(const char *cmd) {
                     if (e > ldc) { char s = *e; *e = 0; appendOutput(ldc); appendOutput("\n"); *e = s; }
                     p = e + 1;
                 }
+                if (total == 0)
+                    appendOutput("[java] /console.log is empty\n");
+            } else {
+                appendOutput("[java] cannot open /console.log\n");
             }
         } else {
             appendOutput("spawn failed\n");
         }
+#endif
         return;
     }
     if (cmd[0]=='e' && cmd[1]=='x' && cmd[2]=='e' && cmd[3]=='c') {
         const char *a = cmd + 4;
         while (*a == ' ') a++;
-        if (!*a) { appendOutput("Usage: exec <path>\n"); return; }
-        execv(a, (char *const *)0);
-        appendOutput("exec failed\n");
+        if (a[0]=='l' && a[1]=='o' && a[2]=='g' && a[3]==' ' &&
+            a[4]=='s' && a[5]=='a' && a[6]=='v' && a[7]=='e' && a[8]==0) {
+            int ret;
+            __asm__ volatile("int $0x80" : "=a"(ret) : "a"(101) : "memory", "cc");
+            appendOutput(ret == 0 ? "Saved exec output to /usb/EXEC.log\n" :
+                                    "Exec log save failed: no output or USB disk not ready.\n");
+            return;
+        }
+        if (!*a) { appendOutput("Usage: exec <path> [args...]\n"); return; }
+        /* Tokenize a bounded command line into the standard execv argv[]
+         * layout. Quotes are not supported; longrun uses simple tokens. */
+        char exec_args[8][128];
+        char *exec_argv[9];
+        int exec_argc = 0;
+        const char *scan = a;
+        while (*scan) {
+            while (*scan == ' ' || *scan == '\t') scan++;
+            if (!*scan) break;
+            if (exec_argc == 8) {
+                appendOutput("exec: too many arguments (maximum 8)\n");
+                return;
+            }
+            int n = 0;
+            while (*scan && *scan != ' ' && *scan != '\t') {
+                if (n >= 127) {
+                    appendOutput("exec: argument too long (maximum 127 chars)\n");
+                    return;
+                }
+                exec_args[exec_argc][n++] = *scan++;
+            }
+            exec_args[exec_argc][n] = 0;
+            exec_argv[exec_argc] = exec_args[exec_argc];
+            exec_argc++;
+        }
+        exec_argv[exec_argc] = 0;
+        /* fork+exec（对标 Linux）：子进程独立地址空间加载新程序，
+         * 父进程轮询子进程状态直到退出（对标 waitpid 的轮询版）。
+         * 终端事件循环阻塞在等待里，屏幕由子程序独占，体验同 spawn。 */
+        if (m_ttyId >= 0) (void)tty_bind(m_ttyId);
+        int pid = fork();
+        if (pid == 0) {
+            execv(exec_args[0], exec_argv);
+            exit(1);  /* execv 失败，子进程退出 */
+        }
+        if (pid < 0) { appendOutput("fork failed\n"); return; }
+        m_execPid = pid;
+        appendOutput("exec started (pid=");
+        char pid_text[16]; decstr(pid, pid_text); appendOutput(pid_text);
+        appendOutput("); press Esc to cancel\n");
         return;
     }
     if (cmd[0]=='l' && cmd[1]=='o' && cmd[2]=='g') {
@@ -830,7 +1080,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         }
         const char *log_path = "/kern.log";
         int fd = open(log_path, 0);
-        if (fd == 0) { appendOutput("Cannot open\n"); return; }
+        if (fd < 0) { appendOutput("Cannot open\n"); return; }
         /* åªè¯»æœ€å?1024 å­—èŠ‚ */
         char lbuf[1024]; int total = 0, n;
         while ((n = read(fd, lbuf + total, 1000 - total)) > 0) total += n;
@@ -900,19 +1150,25 @@ bool QTerminal::keyPress(int sc, bool sh) {
     if (raw == 0x50 && (sc & 0xE000)) {
         return keyPressQt(Qt::Key_Down, 0, false);
     }
+    if (raw == 0x4B && (sc & 0xE000)) return keyPressQt(Qt::Key_Left, 0, false);
+    if (raw == 0x4D && (sc & 0xE000)) return keyPressQt(Qt::Key_Right, 0, false);
+    if (raw == 0x53 && (sc & 0xE000)) return keyPressQt(Qt::Key_Delete, 0, false);
     // Backspace
     if (raw == 0x0E || raw == 0x66) {
-        if (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        if (m_cmdCursor > 0) {
+            for (int i = m_cmdCursor - 1; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
+            --m_cmdLen; --m_cmdCursor; m_cmdBuf[m_cmdLen] = 0;
+        }
         return true;
     }
     // Printable characters
     char ch = sc2a(raw, sh);
     if (ch >= 32 && ch <= 126) {
         if (m_cmdLen < 250) {
-            m_cmdBuf[m_cmdLen++] = ch;
+            for (int i = m_cmdLen; i > m_cmdCursor; --i) m_cmdBuf[i] = m_cmdBuf[i - 1];
+            m_cmdBuf[m_cmdCursor++] = ch;
+            ++m_cmdLen;
             // appendOutput expects a null-terminated string â€?wrap ch in a proper buffer
-            char tmp[2] = {ch, 0};
-            appendOutput(tmp);
         }
         return true;
     }
@@ -945,9 +1201,25 @@ void QTerminal::paintEvent(QPainter *painter) {
     /* Keep a static insertion caret visible at the input position. */
     int totalLines = termLineCount(m_buf);
     int maxOffset = totalLines > maxLines ? totalLines - maxLines : 0;
-    if (m_scrollOffset == maxOffset && ly < y + m_h - 2) {
-        int caretCol = col < 120 ? col : 119;
-        painter->fillRect(x + 4 + caretCol * 8, ly, 2, 9);
+    /* The command buffer is independent of scrollback.  Always paint it at
+     * the bottom row so keyboard input remains visible even while output is
+     * scrolled or the buffer has just been truncated. */
+    if (1) {
+        int prompt_col = 0;
+        /* ly is the baseline of the unterminated prompt line because the
+         * renderer advances only after seeing a newline. */
+        /* Keep the editable prompt anchored to the terminal's last row.  The
+         * output loop may stop before that row when the buffer is full. */
+        int inputY = y + m_h - 14;
+        int visible = m_cmdLen;
+        if (visible > 118 - prompt_col) visible = 118 - prompt_col;
+        for (int i = 0; i < visible; ++i) {
+            char t[2] = {m_cmdBuf[i], 0};
+            painter->drawText(x + 4 + (prompt_col + 2 + i) * 8, inputY, t);
+        }
+        int caretCol = prompt_col + 2 + m_cmdCursor;
+        if (caretCol > 119) caretCol = 119;
+        painter->fillRect(x + 4 + caretCol * 8, inputY, 2, 9);
     }
 }
 // Desktop integration
@@ -986,10 +1258,13 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         else if (m_histIdx > 0) m_histIdx--;
         else m_histIdx = m_histCount - 1;  /* wrap */
         /* Clear current line and show history */
-        while (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        m_cmdLen = 0; m_cmdBuf[0] = 0;
+        m_cmdCursor = 0;
         int slot = m_histIdx % 20;
         const char *h = m_history[slot];
-        while (*h && m_cmdLen < 250) { m_cmdBuf[m_cmdLen++] = *h; char t[2]={*h,0}; appendOutput(t); h++; }
+        while (*h && m_cmdLen < 250) m_cmdBuf[m_cmdLen++] = *h++;
+        m_cmdBuf[m_cmdLen] = 0;
+        m_cmdCursor = m_cmdLen;
         return true;
     }
     // Down arrow â€?newer history
@@ -998,25 +1273,42 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
         m_histIdx++;
         if (m_histIdx >= m_histCount) { m_histIdx = -1; }
         /* Clear and show */
-        while (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        m_cmdLen = 0; m_cmdBuf[0] = 0;
+        m_cmdCursor = 0;
         if (m_histIdx >= 0) {
             int slot = m_histIdx % 20;
             const char *h = m_history[slot];
-            while (*h && m_cmdLen < 250) { m_cmdBuf[m_cmdLen++] = *h; char t[2]={*h,0}; appendOutput(t); h++; }
+            while (*h && m_cmdLen < 250) m_cmdBuf[m_cmdLen++] = *h++;
+            m_cmdBuf[m_cmdLen] = 0;
+            m_cmdCursor = m_cmdLen;
         }
         return true;
     }
     // Backspace
     if (qtKey == Qt::Key_Backspace) {
-        if (m_cmdLen > 0) { m_cmdLen--; m_bufLen--; m_buf[m_bufLen]=0; }
+        if (m_cmdCursor > 0) {
+            for (int i = m_cmdCursor - 1; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
+            --m_cmdLen; --m_cmdCursor; m_cmdBuf[m_cmdLen] = 0;
+        }
         return true;
     }
+    if (qtKey == Qt::Key_Delete) {
+        if (m_cmdCursor < m_cmdLen) {
+            for (int i = m_cmdCursor; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
+            --m_cmdLen;
+            m_cmdBuf[m_cmdLen] = 0;
+        }
+        return true;
+    }
+    if (qtKey == Qt::Key_Left) { if (m_cmdCursor > 0) --m_cmdCursor; return true; }
+    if (qtKey == Qt::Key_Right) { if (m_cmdCursor < m_cmdLen) ++m_cmdCursor; return true; }
     // Printable characters
     if (uni >= 32 && uni <= 126) {
         if (m_cmdLen < 250) {
-            m_cmdBuf[m_cmdLen++] = (char)uni;
-            char tmp[2] = {(char)uni, 0};
-            appendOutput(tmp);
+            for (int i = m_cmdLen; i > m_cmdCursor; --i) m_cmdBuf[i] = m_cmdBuf[i - 1];
+            m_cmdBuf[m_cmdCursor++] = (char)uni;
+            ++m_cmdLen;
+            m_histIdx = -1;
         }
         return true;
     }
@@ -1032,5 +1324,3 @@ QDesktopWindow *createTerminalApp(QDesktop *desktop) {
         wh - QDesktopWindow::TITLE_H - 3*QDesktopWindow::BORDER_W);
     return desktop->addWindow("Terminal", term, ww, wh);
 }
-
-

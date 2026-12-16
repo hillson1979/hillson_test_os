@@ -20,6 +20,21 @@ library:
 python .\granite_udp_bridge.py
 ```
 
+For the remote Agent/eBPF telemetry file, run a second Windows console and
+allow inbound UDP 7778 on the Windows Private network firewall profile:
+
+```powershell
+python .\remote_log.py --log .\remote_ai.log
+```
+
+The sink listens on UDP 7778 and appends each datagram to `remote_ai.log`.
+`ai agent ebpf` runs the user module's verifier/interpreter test on synthetic
+events, drains actual kernel syscall-entry samples, and sends a summary to this
+file. The same sampling runs automatically every 10 minutes while the desktop
+is active and a bridge address has been configured. The kernel module in
+`zhwh_os/ebpf` queues bounded syscall entry events; it does not execute
+arbitrary bytecode in kernel mode.
+
 Allow inbound UDP port 7777 in Windows Firewall for the Private network. The
 llama server should remain on `127.0.0.1:8080`; only the UDP bridge listens on
 the LAN.
@@ -32,6 +47,20 @@ host's LAN IPv4 address and ask a question:
 api server 192.168.1.20
 ask Summarize the Granite model's purpose.
 ```
+
+From the desktop terminal, the remote-backed Agent is available directly:
+
+```text
+ai agent server 192.168.1.20
+ai agent ask Read this machine's current total, free, and used memory pages.
+```
+
+In the AI window, `ask TEXT` enters `ask>` conversation mode until `exit`.
+For live OS facts, Granite can request the allowlisted `system_status` and
+`memory_check` agents. Hillson OS executes those read-only C callbacks and
+sends their result back through the same UDP conversation so Granite can
+explain it. Arbitrary shell commands, file writes, and raw syscalls are not
+exposed to the model.
 
 The bridge listens on UDP port 7777 and sends replies to the OS's UDP port
 45001. The compact protocol is `HAI1`, a four-byte request ID, then UTF-8

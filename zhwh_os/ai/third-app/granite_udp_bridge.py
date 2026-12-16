@@ -11,6 +11,17 @@ import urllib.request
 MAGIC = b"HAI1"
 MAX_REQUEST = 512
 MAX_REPLY = 1400
+AGENT_SYSTEM_PROMPT = (
+    "You are Granite, the remote language model for Hillson OS. "
+    "The OS can run two safe read-only local agents when live machine data is "
+    "needed: system_status (memory/page totals) and memory_check (free-memory "
+    "diagnostic). To request one, reply with exactly [[CALL:system_status]] "
+    "or [[CALL:memory_check]] and no other text. The OS will execute only "
+    "these allowlisted agents and send you their result as the next user "
+    "message; then answer the original user normally. Never invent tool "
+    "results. For ordinary knowledge/chat, answer normally without a call. "
+    "Do not request shell commands, file writes, or arbitrary syscalls."
+)
 
 
 def ask_llama(
@@ -72,15 +83,17 @@ def run(args: argparse.Namespace) -> None:
             continue
         if not prompt:
             continue
-        messages = conversations.setdefault(peer[0], [])
+        messages = conversations.setdefault(
+            peer[0], [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
+        )
         messages.append({"role": "user", "content": prompt})
-        if len(messages) > args.history_messages:
-            del messages[:-args.history_messages]
+        if len(messages) > args.history_messages + 1:
+            del messages[1 : 1 + len(messages) - args.history_messages - 1]
         answer = ask_llama(args.api_url, args.model, messages, args.timeout)
         if not answer.startswith("[bridge]"):
             messages.append({"role": "assistant", "content": answer})
-            if len(messages) > args.history_messages:
-                del messages[:-args.history_messages]
+            if len(messages) > args.history_messages + 1:
+                del messages[1 : 1 + len(messages) - args.history_messages - 1]
         answer_bytes = utf8_limit(answer, MAX_REPLY - 8)
         destination = (peer[0], args.reply_port)
         udp.sendto(packet[:8] + answer_bytes, destination)
@@ -101,7 +114,7 @@ def main() -> None:
         "--api-url", default="http://127.0.0.1:8080/v1/chat/completions"
     )
     parser.add_argument("--model", default="granite")
-    parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument(
         "--history-messages",
         type=int,
