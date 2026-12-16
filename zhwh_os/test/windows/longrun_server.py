@@ -84,6 +84,14 @@ def main() -> None:
             last_sequence[peer] = sequence
             packets += 1
             bytes_seen += len(data)
+            packet_line = (
+                f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} received "
+                f"source={peer[0]}:{peer[1]} sequence={sequence} "
+                f"bytes={len(data)} sent_uptime_s={sent_seconds}\n"
+            )
+            print(packet_line, end="", flush=True)
+            with log_path.open("a", encoding="utf-8") as stream:
+                stream.write(packet_line)
             sock.sendto(data, peer)
     except KeyboardInterrupt:
         report(time.monotonic(), "stopped ")
