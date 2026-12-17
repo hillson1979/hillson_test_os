@@ -49,7 +49,8 @@ QT_OBJS = $(QT_DIR)/cxx_runtime.o \
 # Desktop own objects
 AI_AGENT_OBJS = ../ai/agent/build/util.o ../ai/agent/build/memory.o \
 	../ai/agent/build/diagnostics.o ../ai/agent/build/orchestrator.o \
-	../ai/agent/build/ebpf.o ../ai/agent/build/remote.o
+	../ai/agent/build/ebpf.o ../ai/agent/build/remote.o \
+	../ai/agent/build/deepseek_api.o
 DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysinfo.o qterminal.o qaiassistant.o desktop.o
 
 # Reuse the native AI Agent service implementation from the user-space module.

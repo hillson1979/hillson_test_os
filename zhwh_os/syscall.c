@@ -2670,6 +2670,17 @@ void syscall_dispatch(struct trapframe *tf) {
                 snapshot[i].netmask = dev->netmask;
                 snapshot[i].gateway = dev->gateway;
                 if (dev->send) snapshot[i].flags |= 1u;
+                /* The loopback device must never inherit the active
+                 * Ethernet/Wi-Fi address supplied by net_device_register().
+                 * Normalize it here as the syscall is the ABI consumed by
+                 * ifconfig/net.if and is independent of init ordering. */
+                if (strcmp(dev->name, "lo") == 0) {
+                    snapshot[i].ip = 0x7F000001u;
+                    snapshot[i].netmask = 0xFF000000u;
+                    snapshot[i].gateway = 0;
+                    snapshot[i].mtu = 65535u;
+                    snapshot[i].flags |= 4u;
+                }
                 if (current_net_device[0] != '\0' &&
                     strcmp(dev->name, current_net_device) == 0)
                     snapshot[i].flags |= 2u;

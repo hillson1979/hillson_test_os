@@ -46,7 +46,8 @@ int loopback_init(void) {
 
     strcpy(loopback_dev.name, "lo");
     memcpy(loopback_dev.mac_addr, loopback_mac, ETH_ALEN);
-    loopback_dev.mtu = ETH_MTU;
+    /* Loopback is not an Ethernet link; use the conventional large MTU. */
+    loopback_dev.mtu = 65535;
     loopback_dev.send = loopback_send;
     loopback_dev.recv = NULL;
     loopback_dev.ioctl = NULL;
@@ -62,6 +63,7 @@ int loopback_init(void) {
     loopback_dev.ip_addr = 0x7F000001;  // 127.0.0.1
     loopback_dev.netmask = 0xFF000000;   // 255.0.0.0
     loopback_dev.gateway = 0;            // 无网关
+    loopback_dev.mtu = 65535;
 
     printf("[loopback] Loopback device ready (IP: 127.0.0.1)\n");
     return 0;
