@@ -43,9 +43,8 @@ static inline void kernel_mutex_lock_infinite_wait(volatile kernel_mutex_t *lk) 
     acquire((spinlock_t *)(uintptr_t)lk);
 }
 static inline int kernel_mutex_trylock(volatile kernel_mutex_t *lk) {
-    /* spinlocks don't have trylock; always lock */
-    acquire((spinlock_t *)(uintptr_t)lk);
-    return 1;
+    /* Existing USB callers use 0 for success and non-zero for busy. */
+    return try_acquire((spinlock_t *)(uintptr_t)lk) ? 0 : 1;
 }
 
 static inline void elevated_priority_lock(volatile kernel_mutex_t *lk) {

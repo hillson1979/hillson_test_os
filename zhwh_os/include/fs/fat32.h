@@ -39,6 +39,7 @@ typedef struct fat32_fs {
     uint32_t  fat_start_lba;   /* = reserved_sec */
     uint32_t  data_start_lba;  /* = reserved_sec + num_fats * sectors_per_fat */
     uint32_t  cluster_size;    /* = bytes_per_sec * sec_per_cluster */
+    uint32_t  cluster_count;   /* bounded FAT chain traversal limit */
     uint32_t  next_free_cluster;/* hint for sequential free-cluster search */
 } fat32_fs_t;
 

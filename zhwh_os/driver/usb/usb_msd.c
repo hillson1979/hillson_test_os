@@ -254,7 +254,20 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
     if (trace_read)
         ai_log_write("[AI-MSC] READ waiting for device lock\n",
                      sizeof("[AI-MSC] READ waiting for device lock\n") - 1);
-    kernel_mutex_lock_infinite_wait(&iface->usb->lock);
+    {
+        int locked = 0;
+        for (int wait = 0; wait < 2000; ++wait) {
+            if (kernel_mutex_trylock(&iface->usb->lock) == 0) {
+                locked = 1;
+                break;
+            }
+            tick_delay(1000);
+        }
+        if (!locked) {
+            usb_printk("usb-msd: device lock timeout (cmd=0x%x)\n", cmd);
+            return -EBUSY;
+        }
+    }
     if (trace_read)
         ai_log_write("[AI-MSC] READ device lock acquired\n",
                      sizeof("[AI-MSC] READ device lock acquired\n") - 1);
@@ -388,7 +401,20 @@ int usb_msd_eject(struct usb_interface_t *iface)
     prep_scsi_cmd(&cbw, tag, SCSI_CMD_START_STOP, 0, 0,
                   iface->bytes_per_sector);
 
-    kernel_mutex_lock_infinite_wait(&iface->usb->lock);
+    {
+        int locked = 0;
+        for (int wait = 0; wait < 2000; ++wait) {
+            if (kernel_mutex_trylock(&iface->usb->lock) == 0) {
+                locked = 1;
+                break;
+            }
+            tick_delay(1000);
+        }
+        if (!locked) {
+            usb_printk("usb-msd: device lock timeout (eject)\n");
+            return -EBUSY;
+        }
+    }
     usb_setup_transfer(iface->usb, iface->endpoint_out, &transfer,
                        USB_TRANSFER_BULK);
     usb_out_transaction(&transfer, 0, &cbw, 31);
@@ -436,7 +462,10 @@ static int send_scsi_cmd_out(struct usb_interface_t *iface,
     uint32_t tag;
     uint32_t blksz = iface->bytes_per_sector;
 
-    kernel_mutex_lock_infinite_wait(&iface->usb->lock);
+    if (kernel_mutex_trylock(&iface->usb->lock) != 0) {
+        usb_printk("usb-msd: write lock busy (cmd=0x%x)\n", cmd);
+        return -EBUSY;
+    }
 
     tag = iface->cur_tag++;
     prep_scsi_cmd(&cbw, tag, cmd, lba, len, blksz);

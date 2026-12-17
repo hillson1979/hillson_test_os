@@ -20,6 +20,7 @@ typedef struct spinlock spinlock_t;
 // Spinlock functions
 void initlock(struct spinlock *lk, char *name);
 void acquire(struct spinlock *lk);
+int try_acquire(struct spinlock *lk);
 void release(struct spinlock *lk);
 int holding(struct spinlock *lock);
 void pushcli(void);

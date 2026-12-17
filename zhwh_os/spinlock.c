@@ -44,6 +44,23 @@ acquire(struct spinlock *lk)
   getcallerpcs(&lk, lk->pcs);
 }
 
+/* Non-blocking lock acquisition for USB paths that must remain bounded. */
+int
+try_acquire(struct spinlock *lk)
+{
+  int got;
+  pushcli();
+  got = __sync_bool_compare_and_swap(&lk->locked, 0, 1);
+  if (!got) {
+    popcli();
+    return 0;
+  }
+  __sync_synchronize();
+  lk->cpu = &cpus[logical_cpu_id()];
+  getcallerpcs(&lk, lk->pcs);
+  return 1;
+}
+
 // Release the lock.
 void
 release(struct spinlock *lk)

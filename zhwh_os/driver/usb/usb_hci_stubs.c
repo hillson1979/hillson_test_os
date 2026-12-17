@@ -46,6 +46,7 @@ mouse_buttons_t cur_button_state = 0;
 
 /* --- printk is defined as printf alias in kernel.h --- */
 void acquire(struct spinlock *lk) { (void)lk; }
+int try_acquire(struct spinlock *lk) { (void)lk; return 1; }
 void release(struct spinlock *lk) { (void)lk; }
 
 /* --- MSD functions are defined in usb_msd.c --- */

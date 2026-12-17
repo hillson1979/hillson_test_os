@@ -32,6 +32,13 @@ static fat32_fs_t *g_fat32_fs;
 static int g_fat32_write_failed;
 static int g_fat32_read_failed;
 
+static uint32_t fat32_chain_limit(const fat32_fs_t *fs)
+{
+    if (!fs || fs->cluster_count == 0)
+        return 1048576u;
+    return fs->cluster_count + 2u;
+}
+
 void fat32_clear_write_error(void)
 {
     g_fat32_write_failed = 0;
@@ -568,7 +575,10 @@ static int fat32_find_entry(fat32_fs_t *fs, uint32_t dir_cluster,
         name ? name : "(null)", dir_cluster, cluster);
     if (trace_len > 0) ai_log_write(trace, trace_len);
 
-    while (cluster >= 2 && cluster < FAT32_CLUSTER_EOC) {
+    uint32_t chain_steps = 0;
+    uint32_t chain_limit = fat32_chain_limit(fs);
+    while (cluster >= 2 && cluster < FAT32_CLUSTER_EOC &&
+           chain_steps++ < chain_limit) {
         trace_len = snprintf(trace, sizeof(trace),
             "[AI-FAT32] lookup read dir cluster=%u lba=%u sectors=%u\n",
             cluster,
@@ -695,6 +705,9 @@ static int fat32_find_entry(fat32_fs_t *fs, uint32_t dir_cluster,
         cluster = fat32_next_cluster(fs, cluster);
     }
 
+    if (chain_steps >= chain_limit)
+        usb_printk("[fat32] lookup: directory chain limit reached cluster=%u\n",
+                   cluster);
     ai_log_write("[AI-FAT32] lookup reached end of directory chain; not found\n",
                  sizeof("[AI-FAT32] lookup reached end of directory chain; not found\n") - 1);
     return -1;  /* not found */
@@ -828,7 +841,10 @@ static int fat32_listdir(inode_t *dir, char *buf, int max)
      * could be reported against a later successful FAT-chain read. */
     g_fat32_read_failed = 0;
 
-    while (cluster >= 2 && cluster < FAT32_CLUSTER_EOC) {
+    uint32_t chain_steps = 0;
+    uint32_t chain_limit = fat32_chain_limit(fs);
+    while (cluster >= 2 && cluster < FAT32_CLUSTER_EOC &&
+           chain_steps++ < chain_limit) {
         uint8_t *cl_buf = fat32_read_cluster(fs, cluster);
         if (!cl_buf) {
             usb_printk("[fat32] listdir: directory cluster read/allocation "
@@ -951,6 +967,12 @@ static int fat32_listdir(inode_t *dir, char *buf, int max)
     }
 
 done:
+    if (chain_steps >= chain_limit && cluster < FAT32_CLUSTER_EOC) {
+        usb_printk("[fat32] listdir: directory chain limit reached cluster=%u\n",
+                   cluster);
+        if (max > 0) buf[0] = '\0';
+        return -1;
+    }
     if (pos >= max) pos = max - 1;
     buf[pos] = '\0';
     return pos;
@@ -1438,6 +1460,11 @@ int fat32_mount(void *usb_dev, uint32_t part_lba, fat32_fs_t **out_fs)
     fs->fat_start_lba    = reserved_sec;
     fs->data_start_lba   = reserved_sec + num_fats * sectors_per_fat;
     fs->cluster_size     = bytes_per_sec * sec_per_cluster;
+    if (total_sectors > fs->data_start_lba)
+        fs->cluster_count = (total_sectors - fs->data_start_lba) /
+                            sec_per_cluster;
+    if (fs->cluster_count == 0)
+        fs->cluster_count = 1;
 
     usb_printk("[fat32] mount: OK 鈥?%u sectors, cluster=%u bytes, root_cl=%u\n",
            sectors_per_fat, fs->cluster_size, root_cluster);
