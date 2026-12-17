@@ -37,11 +37,8 @@ LDFLAGS += $(HOST_ARCH) -nostdlib -static -no-pie $(TOOLCHAIN_LINKER_PREFIX)
 LDFLAGS += -T ../../user/ts.ld
 
 LIBGCC := $(shell $(CC) $(HOST_ARCH) -print-libgcc-file-name)
-SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c selftest.c benchmark.c interrupt_test.c ebpf.c model.c \
-           ../inference/tokenizer.c ../inference/transformer.c \
-           ../inference/ggml/gguf.c ../inference/ggml/matmul.c
+SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c selftest.c benchmark.c interrupt_test.c ebpf.c model.c remote.c deepseek_api.c
 OBJECTS := $(addprefix build/,$(SOURCES:.c=.o))
-OBJECTS += build/inference.o
 TARGET := agent.elf
 USERLIB := build/libuser_agent.o
 
@@ -64,9 +61,6 @@ build/libuser_agent.o: ../../user/libuser.c ../../user/libuser.h | build
 
 build/%.o: src/%.c $(wildcard include/*.h) | build
 	$(CC) $(CFLAGS) -c $< -o $@
-
-build/inference.o: ../inference/infer.c ../inference/include/transformer.h ../inference/include/gguf.h ../agent/include/agent.h | build
-	$(CC) $(CFLAGS) -I../inference/include -DAI_INFERENCE_AGENT -Dmain=ai_inference_main -c $< -o $@
 
 build:
 	mkdir -p $@

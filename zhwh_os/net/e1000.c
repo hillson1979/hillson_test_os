@@ -109,8 +109,6 @@ static int e1000_send(net_device_t *dev, uint8_t *data, uint32_t len) {
     e1000_tx_desc_t *tx_desc = &e1000_priv.tx_desc[e1000_priv.tx_cur];
 
     // 🔥 调试：打印发送前描述符状态
-    printf("[e1000] TX desc %d: status=0x%x (before send)\n",
-           e1000_priv.tx_cur, tx_desc->status);
 
     // 检查描述符是否已完成 (DD 位)
     if (!(tx_desc->status & E1000_TXD_STAT_DD)) {
@@ -118,14 +116,8 @@ static int e1000_send(net_device_t *dev, uint8_t *data, uint32_t len) {
         return -1;
     }
 
-    printf("[e1000] Sending %d bytes (desc %d)\n", len, e1000_priv.tx_cur);
 
     // 🔥 打印前 16 字节（以太网头）
-    printf("[e1000] TX data: ");
-    for (int i = 0; i < 16 && i < len; i++) {
-        printf("%02x ", data[i]);
-    }
-    printf("\n");
 
     // 复制数据到发送缓冲区
     memcpy(e1000_priv.tx_buffers[e1000_priv.tx_cur], data, len);
@@ -144,10 +136,6 @@ static int e1000_send(net_device_t *dev, uint8_t *data, uint32_t len) {
     e1000_write32(E1000_TDT, e1000_priv.tx_cur);
 
     // 🔥 调试：打印发送后的 TDT/TDH
-    uint32_t tdt = e1000_read32(E1000_TDT);
-    uint32_t tdh = e1000_read32(E1000_TDH);
-    printf("[e1000] After send: TDT=%d, TDH=%d\n", tdt, tdh);
-
     return 0;//len;
 }
 

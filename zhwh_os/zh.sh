@@ -4,10 +4,6 @@ cd "$(dirname "$0")" || exit 1
 cp kernel.bin iso/boot/
 
 # AI engine
-[ -f ai/inference/ai.elf ] && cp ai/inference/ai.elf iso/boot/
-
-# Post-boot USB GGUF probe (the model itself remains on the USB volume).
-[ -f ai/probe/gguf_probe.elf ] && cp ai/probe/gguf_probe.elf iso/boot/
 
 # 只复制存在的 .elf 文件
 
@@ -15,6 +11,7 @@ cp kernel.bin iso/boot/
 [ -f test/longrun/longrun.elf ] && cp test/longrun/longrun.elf iso/boot/
 
 [ -f hillsonOs_desktop/desktop.elf ] && cp hillsonOs_desktop/desktop.elf iso/boot/
+[ -f ai/agent/agent.elf ] && cp ai/agent/agent.elf iso/boot/
 [ -f java/jvm.elf ] && cp java/jvm.elf iso/boot/
 if [ -f java/test/HelloWorld.class ]; then
     mkdir -p iso/java/classes
@@ -35,6 +32,7 @@ terminal_output gfxterm
 menuentry "HillsonOS Desktop" {
     multiboot2 /boot/kernel.bin
     module2 /boot/desktop.elf
+    module2 /boot/agent.elf agent.elf
     module2 /boot/jvm.elf jvm.elf
     module2 /java/classes/HelloWorld.class java/classes/HelloWorld.class
     boot

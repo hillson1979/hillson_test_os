@@ -1424,13 +1424,9 @@ void print_ip(uint32_t ip) {
  */
 int net_recv_udp_internal(char *buf, int len, int *port) {
     // 这些变量在同一文件中定义，不需要 extern
-    printf("[net] [net_recv_udp_internal] udp_rx_port is %d, port ptr is 0x%x\n",
-           udp_rx_port, (void*)port);
-
     if (!udp_rx_ready) {
         return -1;  // 无数据
     }
-    printf("[net] [net_recv_udp_internal] 1, data ready: %d bytes\n", udp_rx_len);
 
     if (len < udp_rx_len) {
         /* This stack has one receive slot.  A datagram which cannot fit must
@@ -1440,7 +1436,6 @@ int net_recv_udp_internal(char *buf, int len, int *port) {
         udp_rx_port = 0;
         return -2;  // 缓冲区太小
     }
-    printf("[net] [net_recv_udp_internal] 2, copying data\n");
     // 复制数据
     memcpy(buf, udp_rx_buffer, udp_rx_len);
     if (port) {
@@ -1448,7 +1443,6 @@ int net_recv_udp_internal(char *buf, int len, int *port) {
     }
 
     int ret = udp_rx_len;
-    printf("[net] [net_recv_udp_internal] 3 ret=%d\n", ret);
     udp_rx_ready = 0;  // 清除标志
     udp_rx_len = 0;
     udp_rx_port = 0;

@@ -11,6 +11,8 @@ extern "C" {
 #define AI_LINE_MAX 192
 #define AI_MEMORY_PATH "/ai_memory.log"
 
+extern int printf(const char *fmt, ...);
+
 struct ai_mem_stats {
     uint32_t total_pages;
     uint32_t free_pages;
@@ -27,6 +29,11 @@ int ai_memory_append(const char *message);
 int ai_memory_read(char *buffer, int capacity);
 void ai_memory_show(void);
 int ai_model_start(void);
+int ai_agent_remote_request(const char *bridge_ip, int bridge_port,
+                            const char *prompt, char *answer, int capacity);
+int deepseek_api_request(const char *bridge_ip, int bridge_port,
+                         uint32_t request_id, const char *prompt,
+                         char *answer, int answer_capacity);
 
 #ifdef __cplusplus
 }

@@ -1,6 +1,6 @@
 #include "toolchain.h"
 #include "agent.h"
-#include "../../user/libuser.h"
+#include "../../../user/libuser.h"
 
 #define AI_TOOLCHAIN_LIST_MAX 1024
 #define AI_TOOLCHAIN_MANIFEST_MAX 512

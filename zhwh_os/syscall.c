@@ -1376,7 +1376,7 @@ void syscall_dispatch(struct trapframe *tf) {
             const char *data = (const char *)tf->edx;
             int len = (int)tf->esi;
 
-            printf("[syscall] Send UDP: ip_str='%s' (len=%d), port=%d, len=%d\n", ip_str, strlen(ip_str), port, len);
+            /* Keep the UDP hot path quiet so console output cannot starve GUI input. */
 
             // 1. ?????? IP ?????????????????? 32 ?????????
             uint32_t dst_ip = 0;
@@ -1403,8 +1403,6 @@ void syscall_dispatch(struct trapframe *tf) {
 
             dst_ip = (octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3];
 
-            printf("[syscall] Parsed IP: %d.%d.%d.%d -> 0x%08X\n",
-                   octets[0], octets[1], octets[2], octets[3], dst_ip);
 
             // 2. ??????????????????
             extern int net_get_device_count(void);
@@ -1416,11 +1414,9 @@ void syscall_dispatch(struct trapframe *tf) {
 
             // ???????????????????????????????????????????????????
             if (current_net_device[0] != '\0') {
-                printf("[syscall] Looking for device: %s\n", current_net_device);
                 for (int i = 0; i < count; i++) {
                     if (devices[i] && strcmp(devices[i]->name, current_net_device) == 0) {
                         dev = devices[i];
-                        printf("[syscall] Using specified device: %s\n", dev->name);
                         break;
                     }
                 }
@@ -1459,8 +1455,6 @@ void syscall_dispatch(struct trapframe *tf) {
             // ???????????????????????????????????????????????????????????? NAT ??????
             static uint16_t udp_src_port_counter = 0;
             uint16_t src_port = 49152 + ((udp_src_port_counter++ + port) % 16384);
-
-            printf("[syscall] Using src port=%d, dst port=%d\n", src_port, port);
 
             int ret = udp_output(dev, dst_ip, src_port, port, (uint8_t *)data, len);
             tf->eax = ret;
@@ -2364,8 +2358,6 @@ void syscall_dispatch(struct trapframe *tf) {
             // ??????: ebx = ??????????????? ecx = ????????????
             // ??????: eax = ????????????????????? -1 ????????? -2 ??????
 
-            printf("[syscall] [SYS_NET_RECV_UDP] 1\n");
-
             extern int net_recv_udp_internal(char *buf, int len, int *port);
 
             char *user_buf = (char *)tf->ebx;
@@ -2386,8 +2378,6 @@ void syscall_dispatch(struct trapframe *tf) {
 
             int ret = net_recv_udp_internal(temp_buf, max_len, &temp_port);
 
-            printf("[syscall] [SYS_NET_RECV_UDP] 2 ret=%d\n", ret);
-
             if (ret <= 0) {
                 kfree(temp_buf);
                 tf->eax = ret;
@@ -2400,8 +2390,6 @@ void syscall_dispatch(struct trapframe *tf) {
                 tf->eax = -2;
                 break;
             }
-
-            printf("[syscall] [SYS_NET_RECV_UDP] 3\n");
 
             kfree(temp_buf);
             tf->eax = ret;

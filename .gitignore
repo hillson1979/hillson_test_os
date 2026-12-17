@@ -33,6 +33,8 @@ get_esp
 
 # Large local runtime assets (keep out of future commits)
 /zhwh_os/fat32_usb.img
+*.gguf
+*.ggu
 /zhwh_os/ai/models/granite-3.0-2b-instruct-Q4_K_M.gguf
 /zhwh_os/ai/models/granite.gguf
 

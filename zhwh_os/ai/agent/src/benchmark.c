@@ -1,5 +1,5 @@
 #include "benchmark.h"
-#include "../../user/libuser.h"
+#include "../../../user/libuser.h"
 
 #define AI_BENCHMARK_SAMPLES 3U
 #define AI_BENCHMARK_MAX_POLLS 5000000U

@@ -1,6 +1,6 @@
 #include "selftest.h"
 #include "orchestrator.h"
-#include "../../user/libuser.h"
+#include "../../../user/libuser.h"
 
 #define AI_SELFTEST_STEPS 8
 #define AI_SELFTEST_EXPECTED (AI_SELFTEST_STEPS * 2)

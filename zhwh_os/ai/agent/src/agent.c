@@ -1,5 +1,5 @@
 #include "agent.h"
-#include "../../user/libuser.h"
+#include "../../../user/libuser.h"
 #include "toolchain.h"
 #include "selftest.h"
 #include "benchmark.h"
@@ -65,6 +65,8 @@ static int command_is_ai_file_load(const char *line)
 int main(int argc, char **argv)
 {
     char line[AI_LINE_MAX];
+    char bridge_ip[16] = "";
+    char answer[1200];
 
     (void)argc;
     (void)argv;
@@ -91,6 +93,19 @@ int main(int argc, char **argv)
             ai_run_diagnostics();
         } else if (ai_starts_with(line, "memory")) {
             ai_memory_show();
+        } else if (ai_starts_with(line, "server ")) {
+            int n = 0; const char *ip = line + 7;
+            while (ip[n] && n < (int)sizeof(bridge_ip) - 1) { bridge_ip[n] = ip[n]; ++n; }
+            bridge_ip[n] = 0;
+            printf("[AI] DeepSeek bridge set to %s:7778\n", bridge_ip);
+        } else if (ai_starts_with(line, "ask ")) {
+            if (!bridge_ip[0]) printf("[AI] set bridge first: server <Windows-IP>\n");
+            else {
+                int rc = ai_agent_remote_request(bridge_ip, 7778, line + 5,
+                                                  answer, sizeof(answer));
+                if (rc < 0) printf("[AI] DeepSeek request failed: %d\n", rc);
+                else { printf("DeepSeek: "); printf(answer); printf("\n"); }
+            }
         } else if (ai_starts_with(line, "model")) {
             show_model_status();
         } else if (command_is_ai_file_load(line)) {

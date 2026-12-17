@@ -5,13 +5,8 @@
 #include "interrupt.h"
 #include "lapic.h"
 #include "printf.h"
-#include "fs/fat32.h"
 
 /* spawn JVM 时保存桌面进程的 trapframe，do_exit 时恢复（定义自 syscall.c 移入） */
-struct trapframe *saved_desktop_tf = 0;
-struct task_t *saved_desktop_task = 0;
-
-
 void do_exit(int code) {
     extern task_t *current_task[];
     extern int need_resched;
@@ -80,35 +75,8 @@ void do_exit(int code) {
     // TODO: 
     printf("[do_exit] Task %d marked as terminated\n", task->pid);
 
-    // 7. spawn ??????????????????, ????????????
-    extern struct trapframe *saved_desktop_tf;
-    extern struct task_t *saved_desktop_task;
-    if (saved_desktop_tf != 0 && saved_desktop_task != 0) {
-        /* Persist the foreground AI/session log to the physical USB model disk.
-         * Failure is non-fatal: desktop restoration must always continue. */
-        extern void *console_get_buf(void);
-        extern int console_get_len(void);
-        int log_len = console_get_len();
-        if (log_len > 65536) log_len = 65536;
-        int log_ret = fat32_overwrite_file("/usb/USB.log",
-                                           (const char *)console_get_buf(),
-                                           (uint32_t)log_len);
-        printf("[do_exit] USB AI log save %s (%d bytes)\n",
-               log_ret == 0 ? "OK" : "failed", log_len);
-
-        printf("[do_exit] Restoring desktop pid=%d\n", saved_desktop_task->pid);
-        struct trapframe *dtf = saved_desktop_tf;
-        struct task_t *dtask = saved_desktop_task;
-        saved_desktop_tf = 0;
-        saved_desktop_task = 0;
-        dtask->state = 1; // PS_RUNNING
-        dtask->tf = dtf;
-        current_task[logical_cpu_id()] = dtask;
-        extern void task_to_user_mode_with_task(struct task_t*);
-        task_to_user_mode_with_task(dtask);
-    }
-
-    // 8.
+    /* USB/FAT32 writes are intentionally deferred out of the exit path. */
+    // 7.
     need_resched = 1;
 
     // 9.

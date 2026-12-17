@@ -154,15 +154,12 @@ int do_spawn(const char *spath, const char *sarg, struct trapframe *tf)
 
         // 8. ???????????????
         /* ELF ??????????????? kfree ?????????????????????????????? spawn ?????? */
+        /* Return to the parent immediately.  The scheduler enters the
+         * PS_CREATED child on a later interrupt/yield; entering it directly
+         * here would keep the desktop inside the parent's syscall stack and
+         * stop keyboard/mouse event processing. */
         tf->eax = (int)newt->pid;
-        extern struct trapframe *saved_desktop_tf;
-        extern struct task_t *saved_desktop_task;
-        saved_desktop_tf = tf;
-        saved_desktop_task = current_task[logical_cpu_id()];
-        extern void task_to_user_mode_with_task_wrapper(struct task_t*);
-        task_to_user_mode_with_task_wrapper(newt);
-        /* ?????????*/
-        return (int)newt->pid;  /* unreachable */
+        return (int)newt->pid;
         spawn_done:
         return -1;
 }

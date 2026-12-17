@@ -4,7 +4,6 @@
 #include "qpainter.h"
 #include "../ai/agent/include/agent.h"
 #include "../ai/agent/include/orchestrator.h"
-#include "../ai/inference/include/transformer.h"
 #include "../ai/agent/include/ebpf.h"
 #include "../qt/include/qnamespace_qt.h"
 
@@ -13,7 +12,7 @@ extern "C" {
 }
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
-#define AI_GATEWAY_PORT 7777
+#define AI_GATEWAY_PORT 7778
 #define AI_GATEWAY_REPLY_PORT 45001
 #define AI_GATEWAY_PACKET_MAX 1400
 
@@ -23,6 +22,12 @@ static int g_aiLastNetError;
 static int text_equal(const char *a, const char *b);
 static int orch_status_agent(const char *input, char *out, uint32_t cap);
 static int orch_diagnostic_agent(const char *input, char *out, uint32_t cap);
+
+/* Local GGUF inference was removed.  Keep the UI commands explicit instead
+ * of retaining a link-time dependency on the deleted inference module. */
+static int ai_inference_model_is_loaded(void) { return 0; }
+static int ai_inference_test_load_model(uint32_t, void (*)(uint32_t)) { return -1; }
+static int ai_inference_load_model(void (*)(uint32_t)) { return -1; }
 
 static int ai_wifi_status()
 {
@@ -97,6 +102,11 @@ static int ai_valid_ipv4(const char *ip)
 
 static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
 {
+    /* Protocol and timeout implementation live in ai/agent now.  The desktop
+     * only supplies the configured bridge address and renders the result. */
+    return ai_agent_remote_request(g_aiGatewayIP, AI_GATEWAY_PORT,
+                                   prompt, reply, reply_cap);
+#if 0
     char request[512];
     char packet[AI_GATEWAY_PACKET_MAX + 1];
     int prompt_len = 0;
@@ -152,9 +162,10 @@ static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
             __asm__ volatile("int $0x80" : : "a"(3) : "memory", "cc");
     }
     return -5;
+#endif
 }
 
-/* Remote Granite may request only these registered, read-only local agents.
+/* Remote DeepSeek may request only these registered, read-only local agents.
  * Never interpret model output as a shell command or arbitrary syscall. */
 static int ai_run_remote_agent(const char *name, char *result, uint32_t cap)
 {
@@ -522,7 +533,7 @@ void QIAssistant::askGranite(const char *prompt)
     char continuation[256];
     const char *next_prompt = prompt;
     int tool_calls = 0;
-    appendLine("[ai agent] request sent to Granite; waiting up to 180 seconds...");
+    appendLine("[ai agent] request sent to DeepSeek; waiting up to 180 seconds...");
     for (int round = 0; round < 4; ++round) {
         desktop_ai_load_pump(0, 1);
         int rc = ai_ask_gateway(next_prompt, answer, sizeof(answer));
@@ -545,7 +556,7 @@ void QIAssistant::askGranite(const char *prompt)
             return;
         }
         if (!ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
-            appendLine("[ai agent] Granite response received:");
+            appendLine("[ai agent] DeepSeek response received:");
             appendLine(answer);
             return;
         }
@@ -554,7 +565,7 @@ void QIAssistant::askGranite(const char *prompt)
             return;
         }
         ++tool_calls;
-        append("[ai agent] Granite requested local agent: "); append(agent_name); appendLine("");
+        append("[ai agent] DeepSeek requested local agent: "); append(agent_name); appendLine("");
         agent_result[0] = 0;
         if (ai_run_remote_agent(agent_name, agent_result, sizeof(agent_result)) != 0) {
             appendLine("[Agent] Tool failed; refusing further tool calls.");
@@ -710,7 +721,7 @@ void QIAssistant::executeCommand()
         int prefix_len = ai_starts_with(cmd, "ai agent server ") ? 16 : 11;
         const char *ip = cmd + prefix_len;
         if (!ai_valid_ipv4(ip)) {
-            appendLine("[API] Usage: ai agent server <bridge IPv4>");
+            appendLine("[API] Usage: ai agent server <DeepSeek bridge IPv4>");
         } else {
             int i = 0;
             while (ip[i] && i < (int)sizeof(g_aiGatewayIP) - 1) {
@@ -718,13 +729,13 @@ void QIAssistant::executeCommand()
                 ++i;
             }
             g_aiGatewayIP[i] = 0;
-            append("[API] Granite Agent bridge set to "); appendLine(g_aiGatewayIP);
+            append("[API] DeepSeek Agent bridge set to "); appendLine(g_aiGatewayIP);
         }
     } else if (text_equal(cmd, "ai agent ebpf")) {
         m_lastEbpfRun = time_seconds();
         runEbpfAgent(false);
     } else if (text_equal(cmd, "ai agent")) {
-        appendLine("[ai agent] Remote Granite plus local read-only Agent.");
+        appendLine("[ai agent] Remote DeepSeek plus local read-only Agent.");
         appendLine("[ai agent] Commands: ai agent server IPv4 | ai agent ask TEXT | ai agent ebpf");
         appendLine("[ai agent] Kernel syscall events are sampled every 10 minutes.");
     } else if (ai_starts_with(cmd, "ai agent ask ")) {
@@ -732,7 +743,7 @@ void QIAssistant::executeCommand()
         while (*prompt == ' ') ++prompt;
         if (!*prompt) appendLine("[Usage] ai agent ask <question>");
         else if (!g_aiGatewayIP[0])
-            appendLine("[API] Set bridge first: ai agent server <bridge IPv4>");
+            appendLine("[API] Set DeepSeek bridge first: ai agent server <bridge IPv4>");
         else askGranite(prompt);
     } else if (ai_starts_with(cmd, "ask ")) {
         if (!g_aiGatewayIP[0]) {

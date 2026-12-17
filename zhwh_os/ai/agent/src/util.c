@@ -47,6 +47,8 @@ void ai_print_help(void)
     printf("  note <text>       Append a note to /ai_memory.log\n");
     printf("  memory            Display saved notes\n");
     printf("  model             Show inference backend status\n");
+    printf("  server <IPv4>     Set Windows DeepSeek bridge (UDP 7778)\n");
+    printf("  ask <question>    Ask DeepSeek through the Agent bridge\n");
     printf("  toolchain         Inspect USB GCC/LD package\n");
     printf("  build <source>    Check whether native build can run\n");
     printf("  exit              Exit the assistant\n\n");

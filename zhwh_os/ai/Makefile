@@ -1,18 +1,10 @@
 # AI subsystem entry point. Individual implementations live in their modules.
-.PHONY: all inference agent probe clean
+.PHONY: all agent clean
 
-all: inference
-
-inference:
-	+$(MAKE) -C inference ai.elf
+all: agent
 
 agent:
 	+$(MAKE) -C agent agent.elf
 
-probe:
-	+$(MAKE) -C probe gguf_probe.elf
-
 clean:
-	+$(MAKE) -C inference clean
 	+$(MAKE) -C agent clean
-	+$(MAKE) -C probe clean
