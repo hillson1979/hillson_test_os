@@ -31,9 +31,6 @@ void ai_memory_show(void);
 int ai_model_start(void);
 int ai_agent_remote_request(const char *bridge_ip, int bridge_port,
                             const char *prompt, char *answer, int capacity);
-int deepseek_api_request(const char *bridge_ip, int bridge_port,
-                         uint32_t request_id, const char *prompt,
-                         char *answer, int answer_capacity);
 
 #ifdef __cplusplus
 }

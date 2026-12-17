@@ -1,7 +1,20 @@
 #!/bin/bash
+set -e
 cd "$(dirname "$0")" || exit 1
 [ -d iso/boot/grub ] || mkdir -p iso/boot/grub
-cp kernel.bin iso/boot/
+
+copy_required() {
+    src="$1"
+    dst="$2"
+    if [ ! -f "$src" ]; then
+        echo "ERROR: required build artifact is missing: $src" >&2
+        echo "Run make again and fix the build before packaging." >&2
+        return 1
+    fi
+    cp -f "$src" "$dst"
+}
+
+copy_required kernel.bin iso/boot/kernel.bin
 
 # AI engine
 
@@ -10,9 +23,9 @@ cp kernel.bin iso/boot/
 [ -f test/lvglanet.elf ] && cp test/lvglanet.elf iso/boot/
 [ -f test/longrun/longrun.elf ] && cp test/longrun/longrun.elf iso/boot/
 
-[ -f hillsonOs_desktop/desktop.elf ] && cp hillsonOs_desktop/desktop.elf iso/boot/
-[ -f ai/agent/agent.elf ] && cp ai/agent/agent.elf iso/boot/
-[ -f java/jvm.elf ] && cp java/jvm.elf iso/boot/
+copy_required hillsonOs_desktop/desktop.elf iso/boot/desktop.elf
+copy_required ai/agent/agent.elf iso/boot/agent.elf
+copy_required java/jvm.elf iso/boot/jvm.elf
 if [ -f java/test/HelloWorld.class ]; then
     mkdir -p iso/java/classes
     cp java/test/HelloWorld.class iso/java/classes/

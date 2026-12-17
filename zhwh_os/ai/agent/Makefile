@@ -32,13 +32,15 @@ CFLAGS += -ffreestanding -nostdlib -nostdinc
 CFLAGS += -fno-builtin -fno-stack-protector -fno-pic -fno-pie
 CFLAGS += -mno-sse -mno-sse2 -mno-mmx -mfpmath=387
 CFLAGS += -Iinclude -I../../user -I../../include
+CFLAGS += -I../models/online/deepseek
 
 LDFLAGS += $(HOST_ARCH) -nostdlib -static -no-pie $(TOOLCHAIN_LINKER_PREFIX)
 LDFLAGS += -T ../../user/ts.ld
 
 LIBGCC := $(shell $(CC) $(HOST_ARCH) -print-libgcc-file-name)
-SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c selftest.c benchmark.c interrupt_test.c ebpf.c model.c remote.c deepseek_api.c
+SOURCES := agent.c util.c memory.c diagnostics.c orchestrator.c toolchain.c selftest.c benchmark.c interrupt_test.c ebpf.c model.c remote.c
 OBJECTS := $(addprefix build/,$(SOURCES:.c=.o))
+DEEPSEEK_OBJ := build/deepseek_api.o
 TARGET := agent.elf
 USERLIB := build/libuser_agent.o
 
@@ -51,8 +53,8 @@ toolchain-info:
 	@$(CC) --version | head -n 1
 	@$(LD) --version | head -n 1
 
-$(TARGET): $(OBJECTS) $(USERLIB) ../../user/ts.ld
-	$(CC) $(LDFLAGS) -Wl,-Map=agent.map -o $@ $(OBJECTS) $(USERLIB) $(LIBGCC)
+$(TARGET): $(OBJECTS) $(DEEPSEEK_OBJ) $(USERLIB) ../../user/ts.ld
+	$(CC) $(LDFLAGS) -Wl,-Map=agent.map -o $@ $(OBJECTS) $(DEEPSEEK_OBJ) $(USERLIB) $(LIBGCC)
 	@mkdir -p ../../iso/boot
 	cp $@ ../../iso/boot/
 
@@ -62,8 +64,11 @@ build/libuser_agent.o: ../../user/libuser.c ../../user/libuser.h | build
 build/%.o: src/%.c $(wildcard include/*.h) | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
+$(DEEPSEEK_OBJ): ../models/online/deepseek/deepseek_api.c ../models/online/deepseek/deepseek_api.h | build
+	$(CC) $(CFLAGS) -c $< -o $@
+
 build:
 	mkdir -p $@
 
 clean:
-	rm -f $(OBJECTS) $(USERLIB) $(TARGET) agent.map
+	rm -f $(OBJECTS) $(DEEPSEEK_OBJ) $(USERLIB) $(TARGET) agent.map

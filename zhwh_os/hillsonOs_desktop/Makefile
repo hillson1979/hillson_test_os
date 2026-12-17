@@ -1,5 +1,9 @@
-# HillsonOS Desktop — Makefile
+# HillsonOS Desktop – Makefile
 # Build: cd /mnt/f/hillson_test_os/zhwh_os/hillsonOs_desktop && make
+
+# Keep plain `make` building the desktop ELF.  The explicit AI object rules
+# below must not become GNU make's implicit default goal.
+.DEFAULT_GOAL := all
 
 CXX = g++
 CC  = gcc
@@ -30,7 +34,8 @@ USER_DIR = ../user
 LVGL_DIR = ../lvgl
 INC_DIR  = ../include
 
-INCLUDES = -I./include -I. -I$(QT_DIR) -I$(QT_DIR)/include -I$(USER_DIR) -I$(INC_DIR) -I$(INC_DIR)/lvgl
+INCLUDES = -I./include -I. -I$(QT_DIR) -I$(QT_DIR)/include -I$(USER_DIR) -I$(INC_DIR) -I$(INC_DIR)/lvgl \
+	-I../ai/models/online/deepseek
 
 # Shared OS compatibility objects
 LIB_OBJS = $(USER_DIR)/libuser_nostart.o \
@@ -46,17 +51,27 @@ QT_OBJS = $(QT_DIR)/cxx_runtime.o \
           $(QT_DIR)/qtextedit.o \
           $(QT_DIR)/qkbdhillson_qws.o
 
-# Desktop own objects
-AI_AGENT_OBJS = ../ai/agent/build/util.o ../ai/agent/build/memory.o \
-	../ai/agent/build/diagnostics.o ../ai/agent/build/orchestrator.o \
-	../ai/agent/build/ebpf.o ../ai/agent/build/remote.o \
-	../ai/agent/build/deepseek_api.o
+# Desktop-private AI objects.  Do not share ../ai/agent/build/*.o with
+# agent.elf: top-level make -j can build desktop and ai simultaneously, and
+# the two targets use different CFLAGS. Sharing the same object paths lets
+# concurrent compiler processes overwrite one another and can produce
+# intermittent "corrupt symbol table" / desktop.elf link failures.
+AI_AGENT_BUILD = build/ai_agent
+AI_AGENT_OBJS = $(AI_AGENT_BUILD)/util.o $(AI_AGENT_BUILD)/memory.o \
+	$(AI_AGENT_BUILD)/diagnostics.o $(AI_AGENT_BUILD)/orchestrator.o \
+	$(AI_AGENT_BUILD)/ebpf.o $(AI_AGENT_BUILD)/remote.o \
+	$(AI_AGENT_BUILD)/deepseek_api.o
 DESKTOP_OBJS = qdesktop.o qdesktopwindow.o qtexteditorapp.o qusbmonitor.o qsysinfo.o qterminal.o qaiassistant.o desktop.o
 
-# Reuse the native AI Agent service implementation from the user-space module.
-../ai/agent/build/%.o: ../ai/agent/src/%.c ../ai/agent/include/agent.h
+# Build desktop-private copies of the native AI Agent implementation.
+$(AI_AGENT_BUILD)/%.o: ../ai/agent/src/%.c ../ai/agent/include/agent.h
 	@echo "[CC]  $<"
-	@mkdir -p ../ai/agent/build
+	@mkdir -p $(AI_AGENT_BUILD)
+	@$(CC) $(CFLAGS) $(INCLUDES) -I../ai/agent/include -c $< -o $@
+
+$(AI_AGENT_BUILD)/deepseek_api.o: ../ai/models/online/deepseek/deepseek_api.c ../ai/models/online/deepseek/deepseek_api.h
+	@echo "[CC]  $<"
+	@mkdir -p $(AI_AGENT_BUILD)
 	@$(CC) $(CFLAGS) $(INCLUDES) -I../ai/agent/include -c $< -o $@
 
 
@@ -91,5 +106,6 @@ $(LVGL_DIR)/libgcc_compat.o: $(LVGL_DIR)/libgcc_compat.c
 clean:
 	@echo "Cleaning..."
 	@rm -f *.o *.elf $(AI_AGENT_OBJS) $(AI_INFERENCE_OBJS)
+	@rmdir $(AI_AGENT_BUILD) 2>/dev/null || true
 
 .PHONY: all clean

@@ -5,6 +5,7 @@ import json
 import os
 import socket
 import urllib.request
+from urllib.error import HTTPError, URLError
 
 MAGIC = b"HAI1"
 
@@ -15,8 +16,14 @@ def ask(url, model, api_key, prompt, timeout):
         "Content-Type": "application/json",
         "Authorization": "Bearer " + api_key,
     })
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        data = json.loads(response.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            data = json.loads(response.read().decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")
+        raise RuntimeError(f"HTTP {exc.code}: {detail}") from exc
+    except URLError as exc:
+        raise RuntimeError(f"network error: {exc}") from exc
     return str(data["choices"][0]["message"]["content"])
 
 def main():
@@ -24,7 +31,7 @@ def main():
     p.add_argument("--listen", default="0.0.0.0")
     p.add_argument("--port", type=int, default=7778)
     p.add_argument("--api-url", default="https://api.deepseek.com/chat/completions")
-    p.add_argument("--model", default="deepseek-v4-pro[1m]")
+    p.add_argument("--model", default="deepseek-chat")
     p.add_argument("--timeout", type=float, default=180.0)
     args = p.parse_args()
     key = os.environ.get("DEEPSEEK_API_KEY")
@@ -43,8 +50,25 @@ def main():
         except Exception as exc:
             answer = "[deepseek bridge] request failed: " + str(exc)
         payload = answer.encode("utf-8")[:1392]
-        udp.sendto(packet[:8] + payload, peer)
-        print(f"{peer[0]}:{peer[1]} prompt={len(packet)-8} reply={len(payload)}", flush=True)
+        reply_packet = packet[:8] + payload
+        sent = udp.sendto(reply_packet, peer)
+        request_id = int.from_bytes(packet[4:8], "big")
+        print(
+            f"{peer[0]}:{peer[1]} request_id={request_id} "
+            f"prompt={len(packet)-8} reply={len(payload)} sent={sent} "
+            f"target={peer[0]}:{peer[1]}",
+            flush=True,
+        )
+        # Print the exact UTF-8 text returned by DeepSeek.  This is
+        # intentionally after sendto(): the bridge log now proves both that
+        # the API produced content and that the response datagram was handed
+        # to Windows' UDP stack.  repr() keeps control characters visible
+        # without corrupting the PowerShell console when a model emits them.
+        try:
+            print(f"DeepSeek reply content: {answer}", flush=True)
+        except UnicodeEncodeError:
+            print(f"DeepSeek reply content: {answer.encode('utf-8', 'backslashreplace').decode('ascii')}",
+                  flush=True)
 
 if __name__ == "__main__":
     main()

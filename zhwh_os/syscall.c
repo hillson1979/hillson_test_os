@@ -23,6 +23,11 @@
 #include "ebpf/ebpf_kernel.h"
 #include "tty.h"
 
+extern uint32_t ticks;
+#ifndef PIT_FREQUENCY
+#define PIT_FREQUENCY 100u
+#endif
+
 static uint32_t graph_trace_clock(void)
 {
     uint32_t lo, hi;
@@ -992,12 +997,17 @@ void syscall_dispatch(struct trapframe *tf) {
             extern int xhci_probe_deferred_wifi(void);
             extern void usb_init_poll(void);
             int wifi_polls;
+            uint32_t wifi_start = ticks;
 
             if (aic8800dc_wifi_status() != AIC8800DC_DETECTED) {
-                for (wifi_polls = 0; wifi_polls < 2048; wifi_polls++) {
-                if (xhci_probe_deferred_wifi() == 0)
-                    break;
+                for (wifi_polls = 0; wifi_polls < 256; wifi_polls++) {
+                    if (xhci_probe_deferred_wifi() == 0)
+                        break;
                     usb_init_poll();
+
+                    if ((uint32_t)(ticks - wifi_start) >=
+                        3u * PIT_FREQUENCY)
+                        break;
                 }
             }
             if (aic8800dc_wifi_status() == AIC8800DC_DETECTED) {
@@ -1453,8 +1463,17 @@ void syscall_dispatch(struct trapframe *tf) {
             // ?????????????????????????????????(49152-65535)
             // ??????????????????????????? + (?????????????????????
             // ???????????????????????????????????????????????????????????? NAT ??????
+            /* If this task bound a receive port, use it as the UDP source
+             * port as well.  The old code always chose an ephemeral port,
+             * so the Windows DeepSeek bridge replied to (for example)
+             * 56931 while the kernel accepted only packets addressed to the
+             * bound 45001 slot; the reply was silently dropped and the AI
+             * window appeared frozen. */
+            extern uint16_t net_get_udp_bound_port(void);
             static uint16_t udp_src_port_counter = 0;
-            uint16_t src_port = 49152 + ((udp_src_port_counter++ + port) % 16384);
+            uint16_t bound_port = net_get_udp_bound_port();
+            uint16_t src_port = bound_port ? bound_port :
+                (uint16_t)(49152 + ((udp_src_port_counter++ + port) % 16384));
 
             int ret = udp_output(dev, dst_ip, src_port, port, (uint8_t *)data, len);
             tf->eax = ret;

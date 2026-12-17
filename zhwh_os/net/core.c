@@ -698,15 +698,20 @@ int icmp_send_echo(net_device_t *dev, uint32_t dst_ip, uint16_t id, uint16_t seq
  * @brief UDP绑定（设置监听的端口）
  */
 void net_bind_udp_port(uint16_t port) {
-    /* A bind starts a new receive session.  Do not let an unread reply from a
-     * previous request occupy the single datagram slot forever. */
-    if (udp_bound_dport != port) {
-        udp_rx_ready = 0;
-        udp_rx_len = 0;
-        udp_rx_port = 0;
-    }
+    /* A bind starts a new receive session.  This stack has one receive slot;
+     * clear it even when the caller reuses the same port (the AI Agent does
+     * exactly that for every request), otherwise a stale reply can be
+     * returned before the new request's response. */
+    udp_rx_ready = 0;
+    udp_rx_len = 0;
+    udp_rx_port = 0;
     udp_bound_dport = port;
     printf("[net] Bound to UDP port: %d\n", port);
+}
+
+uint16_t net_get_udp_bound_port(void)
+{
+    return udp_bound_dport;
 }
 
 /**

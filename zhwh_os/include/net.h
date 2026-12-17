@@ -436,6 +436,10 @@ static inline uint32_t ntohl(uint32_t netlong) {
 
 // ====== UDP 绑定和接收函数（供系统调用使用） ======
 void net_bind_udp_port(uint16_t port);
+/* Return the local UDP port selected by the most recent bind, or zero when
+ * no userspace receive port is active.  SYS_NET_SEND_UDP uses this value as
+ * its source port so replies are routed back to the matching receive slot. */
+uint16_t net_get_udp_bound_port(void);
 int net_recv_udp_internal(char *buf, int len, int *port);
 
 #endif // NET_H
