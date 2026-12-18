@@ -4,6 +4,7 @@
  */
 
 #include "net.h"
+#include "net_socket.h"
 #include "../include/printf.h"
 #include "../include/string.h"
 #include "../include/kmalloc.h"
@@ -428,7 +429,8 @@ int ip_input(net_device_t *dev, uint8_t *data, uint32_t len) {
                              len - (ip->ip_verhlen & 0x0F) * 4);
         case IPPROTO_UDP:
             printf("[net] -> Calling udp_input\n");
-            return udp_input(dev, data + (ip->ip_verhlen & 0x0F) * 4,
+            return udp_input(dev, ntohl(ip->ip_src),
+                             data + (ip->ip_verhlen & 0x0F) * 4,
                              len - (ip->ip_verhlen & 0x0F) * 4);
         case IPPROTO_TCP:
             printf("[net] -> Calling tcp_input\n");
@@ -717,7 +719,7 @@ uint16_t net_get_udp_bound_port(void)
 /**
  * @brief UDP输入处理
  */
-int udp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
+int udp_input(net_device_t *dev, uint32_t src_ip, uint8_t *data, uint32_t len) {
     udp_hdr_t *udp = (udp_hdr_t *)data;
 
     if (len < sizeof(udp_hdr_t)) {
@@ -726,9 +728,16 @@ int udp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
     }
 
     // 提取端口和数据
+    uint16_t sport = ntohs(udp->udp_sport);
     uint16_t dport = ntohs(udp->udp_dport);
     uint8_t *udp_data = data + sizeof(udp_hdr_t);
     uint32_t udp_data_len = len - sizeof(udp_hdr_t);
+
+    /* Real sockets take precedence over the legacy system-wide receive slot.
+     * This isolates AI replies from DHCP, video and other UDP consumers. */
+    if (net_socket_udp_input(src_ip, sport, dport,
+                             udp_data, udp_data_len) > 0)
+        return 0;
 
     // 🔥 关键修复：检查数据包的目标端口是否匹配我们绑定的端口
     if (udp_bound_dport != 0 && dport != udp_bound_dport) {

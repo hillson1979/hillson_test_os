@@ -5,6 +5,7 @@
 #include "interrupt.h"
 #include "lapic.h"
 #include "printf.h"
+#include "net_socket.h"
 
 /* spawn JVM 时保存桌面进程的 trapframe，do_exit 时恢复（定义自 syscall.c 移入） */
 void do_exit(int code) {
@@ -18,6 +19,7 @@ void do_exit(int code) {
     }
 
     printf("[do_exit] Task %d exiting with code %d\n", task->pid, code);
+    net_socket_close_owner((uint32_t)task->pid);
 
     /* Remove the exiting task from the circular scheduler chain before it
      * becomes invisible (user_stack == 0).  Leaving a terminated node as its

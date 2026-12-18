@@ -20,6 +20,14 @@
 static uint32_t g_request_id;
 static uint32_t g_request_start;
 static int g_request_active;
+static int g_socket_fd = -1;
+
+static void deepseek_close_socket(void)
+{
+    if (g_socket_fd >= 0)
+        (void)net_socket_close(g_socket_fd);
+    g_socket_fd = -1;
+}
 
 int deepseek_api_begin(const char *bridge_ip, int bridge_port,
                        uint32_t request_id, const char *prompt)
@@ -34,6 +42,7 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
         DEEPSEEK_TIMEOUT_SECONDS)
         return -7;
     g_request_active = 0;
+    deepseek_close_socket();
     while (prompt[prompt_len] &&
            prompt_len < (int)sizeof(packet) - DEEPSEEK_HEADER_SIZE - 1)
         ++prompt_len;
@@ -46,11 +55,18 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
     packet[6] = (char)(request_id >> 8);  packet[7] = (char)request_id;
     memcpy(packet + DEEPSEEK_HEADER_SIZE, prompt, prompt_len);
 
-    if (net_set_device("wlan1") < 0 || net_bind_udp(45001) < 0)
+    if (net_set_device("wlan1") < 0)
         return -3;
-    if (net_send_udp(bridge_ip, bridge_port, packet,
-                     DEEPSEEK_HEADER_SIZE + prompt_len) < 0)
+    g_socket_fd = net_socket();
+    if (g_socket_fd < 0 || net_socket_bind(g_socket_fd, 45001) < 0) {
+        deepseek_close_socket();
+        return -3;
+    }
+    if (net_socket_sendto(g_socket_fd, bridge_ip, bridge_port, packet,
+                          DEEPSEEK_HEADER_SIZE + prompt_len) < 0) {
+        deepseek_close_socket();
         return -4;
+    }
 
     g_request_id = request_id;
     g_request_start = time_seconds();
@@ -63,6 +79,7 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
 int deepseek_api_poll(char *answer, int answer_capacity)
 {
     char reply[1400];
+    struct net_sockaddr source;
     int received;
 
     if (!answer || answer_capacity < 2)
@@ -74,7 +91,7 @@ int deepseek_api_poll(char *answer, int answer_capacity)
      * hook is not guaranteed to run. Progress the AIC async RX transfer using
      * its dedicated bounded syscall before checking the UDP slot. */
     (void)net_poll_rx_step();
-    received = net_recv_udp(reply, sizeof(reply));
+    received = net_socket_recvfrom(g_socket_fd, reply, sizeof(reply), &source);
     if (received > DEEPSEEK_HEADER_SIZE &&
         reply[0] == DEEPSEEK_MAGIC_0 &&
         reply[1] == DEEPSEEK_MAGIC_1 &&
@@ -90,12 +107,14 @@ int deepseek_api_poll(char *answer, int answer_capacity)
         memcpy(answer, reply + DEEPSEEK_HEADER_SIZE, payload);
         answer[payload] = 0;
         g_request_active = 0;
+        deepseek_close_socket();
         return payload;
     }
 
     if ((uint32_t)(time_seconds() - g_request_start) >=
         DEEPSEEK_TIMEOUT_SECONDS) {
         g_request_active = 0;
+        deepseek_close_socket();
         answer[0] = 0;
         return -5;
     }

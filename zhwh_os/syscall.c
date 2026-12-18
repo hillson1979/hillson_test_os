@@ -9,6 +9,7 @@
 #include "lapic.h"
 #include "date.h"
 #include "net.h"
+#include "net_socket.h"
 #include "font8x8.h"
 #include "pci.h"
 #include "x86/io.h"  // ???? ???????????????outl/inl ??????
@@ -77,6 +78,11 @@ static uint32_t graph_trace_clock(void)
 #define SYS_NET_SET_DEVICE 46   // ???? ???????????????????????????
 #define SYS_NET_POLL_RX 47      // ???? ??????RX???????????????
 #define SYS_NET_POLL_RX_STEP 103 // bounded AIC Wi-Fi receive progress
+#define SYS_SOCKET 104
+#define SYS_SOCKET_BIND 105
+#define SYS_SOCKET_SENDTO 106
+#define SYS_SOCKET_RECVFROM 107
+#define SYS_SOCKET_CLOSE 108
 #define SYS_NET_DUMP_REGS 48     // ???? ???????????????????????????
 #define SYS_NET_ARP 49           // ???? ARP ????????????????????? ARP ?????????
 #define SYS_NET_DUMP_RX_REGS 50 // ???? ?????? RX ?????????????????????
@@ -109,6 +115,56 @@ static int desktop_usb_runtime_started = 0;
 // ???? ?????????????????????????????????????????????????????????????????????
 // ???? ?????????static?????????????????????????????????
 char current_net_device[16] = {0};
+
+static uint32_t syscall_socket_owner(void)
+{
+    return current ? (uint32_t)current->pid : 0;
+}
+
+static int parse_ipv4_strict(const char *text, uint32_t *address)
+{
+    uint32_t value = 0;
+    int part;
+    const char *p = text;
+    if (!text || !address) return -1;
+    for (part = 0; part < 4; ++part) {
+        uint32_t octet = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            octet = octet * 10u + (uint32_t)(*p - '0');
+            if (octet > 255u) return -1;
+            ++p;
+            ++digits;
+        }
+        if (!digits) return -1;
+        value = (value << 8) | octet;
+        if (part != 3) {
+            if (*p != '.') return -1;
+            ++p;
+        }
+    }
+    if (*p != '\0') return -1;
+    *address = value;
+    return 0;
+}
+
+static net_device_t *syscall_udp_device(void)
+{
+    int i;
+    int count = net_get_device_count();
+    net_device_t **devices = net_get_all_devices();
+    for (i = 0; devices && i < count; ++i) {
+        net_device_t *candidate = devices[i];
+        if (!candidate || !candidate->send || candidate->ip_addr == 0 ||
+            strcmp(candidate->name, "lo") == 0)
+            continue;
+        if (current_net_device[0] &&
+            strcmp(candidate->name, current_net_device) != 0)
+            continue;
+        return candidate;
+    }
+    return NULL;
+}
 
 
 #define FW_CHUNK_SIZE   4096
@@ -1559,6 +1615,83 @@ void syscall_dispatch(struct trapframe *tf) {
             tf->eax = 0;
             break;
         }
+        case SYS_SOCKET:
+            tf->eax = net_socket_create(syscall_socket_owner());
+            break;
+        case SYS_SOCKET_BIND: {
+            uint32_t port = tf->ecx;
+            if (port == 0 || port > 65535u || !syscall_udp_device()) {
+                tf->eax = -1;
+                break;
+            }
+            tf->eax = net_socket_bind(syscall_socket_owner(), (int)tf->ebx,
+                                      (uint16_t)port);
+            break;
+        }
+        case SYS_SOCKET_SENDTO: {
+            const char *user_ip = (const char *)tf->ecx;
+            const void *user_data = (const void *)tf->esi;
+            uint32_t port = tf->edx, length = tf->edi, destination;
+            uint16_t source_port;
+            char ip_text[32];
+            uint8_t *packet;
+            net_device_t *device;
+            int result;
+            if (!user_ip || !user_data || port == 0 || port > 65535u ||
+                length == 0 || length > NET_SOCKET_DGRAM_MAX ||
+                copy_user_string(ip_text, sizeof(ip_text), user_ip) != 0 ||
+                parse_ipv4_strict(ip_text, &destination) != 0) {
+                tf->eax = -1;
+                break;
+            }
+            source_port = net_socket_local_port(syscall_socket_owner(),
+                                                (int)tf->ebx);
+            device = syscall_udp_device();
+            if (!source_port || !device) {
+                tf->eax = -3;
+                break;
+            }
+            packet = (uint8_t *)kmalloc(length);
+            if (!packet) {
+                tf->eax = -2;
+                break;
+            }
+            copy_from_user(packet, user_data, length);
+            result = udp_output(device, destination, source_port,
+                                (uint16_t)port, packet, length);
+            kfree(packet);
+            tf->eax = result;
+            break;
+        }
+        case SYS_SOCKET_RECVFROM: {
+            void *user_buffer = (void *)tf->ecx;
+            int capacity = (int)tf->edx;
+            struct net_sockaddr source;
+            uint8_t *packet;
+            int result;
+            if (!user_buffer || capacity <= 0 ||
+                capacity > NET_SOCKET_DGRAM_MAX) {
+                tf->eax = -2;
+                break;
+            }
+            packet = (uint8_t *)kmalloc((uint32_t)capacity);
+            if (!packet) {
+                tf->eax = -2;
+                break;
+            }
+            result = net_socket_recvfrom(syscall_socket_owner(), (int)tf->ebx,
+                                         packet, capacity, &source);
+            if (result > 0)
+                copy_to_user(user_buffer, packet, (uint32_t)result);
+            if (result > 0 && tf->esi)
+                copy_to_user((void *)tf->esi, &source, sizeof(source));
+            kfree(packet);
+            tf->eax = result;
+            break;
+        }
+        case SYS_SOCKET_CLOSE:
+            tf->eax = net_socket_close(syscall_socket_owner(), (int)tf->ebx);
+            break;
         case SYS_NET_DUMP_REGS: {
             // ???? ???????????????????????????
             // ??????: tf->ebx = ?????????????????? "eth0", "eth1"???

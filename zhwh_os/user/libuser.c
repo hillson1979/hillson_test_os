@@ -614,6 +614,49 @@ int net_recv_udp(char *buf, int len) {
     return ret;
 }
 
+int net_socket(void) {
+    int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret) : "a"(SYS_SOCKET)
+                      : "memory", "cc");
+    return ret;
+}
+
+int net_socket_bind(int socket_fd, int port) {
+    int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret)
+                      : "a"(SYS_SOCKET_BIND), "b"(socket_fd), "c"(port)
+                      : "memory", "cc");
+    return ret;
+}
+
+int net_socket_sendto(int socket_fd, const char *ip, int port,
+                      const void *data, int len) {
+    int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret)
+                      : "a"(SYS_SOCKET_SENDTO), "b"(socket_fd), "c"(ip),
+                        "d"(port), "S"(data), "D"(len)
+                      : "memory", "cc");
+    return ret;
+}
+
+int net_socket_recvfrom(int socket_fd, void *buf, int capacity,
+                        struct net_sockaddr *source) {
+    int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret)
+                      : "a"(SYS_SOCKET_RECVFROM), "b"(socket_fd), "c"(buf),
+                        "d"(capacity), "S"(source)
+                      : "memory", "cc");
+    return ret;
+}
+
+int net_socket_close(int socket_fd) {
+    int ret;
+    __asm__ volatile ("int $0x80" : "=a"(ret)
+                      : "a"(SYS_SOCKET_CLOSE), "b"(socket_fd)
+                      : "memory", "cc");
+    return ret;
+}
+
 // 🔥 Raw dump RX descriptor (暂时注释掉)
 // int net_raw_dump_rx_desc(void) {
 //     int ret;

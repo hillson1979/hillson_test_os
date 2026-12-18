@@ -23,6 +23,11 @@
 #define SYS_LSEEK 23
 #define SYS_TTY_CREATE 98
 #define SYS_NET_POLL_RX_STEP 103
+#define SYS_SOCKET 104
+#define SYS_SOCKET_BIND 105
+#define SYS_SOCKET_SENDTO 106
+#define SYS_SOCKET_RECVFROM 107
+#define SYS_SOCKET_CLOSE 108
 #define SYS_TTY_READ 99
 #define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
@@ -157,6 +162,18 @@ int net_dump_rx_regs(const char *dev_name);  // 🔥 转储 RX 寄存器（指�
 int net_ifup(const char *dev_name);  // 🔥 启动网络接口
 int net_bind_udp(int port);  // 🔥 绑定 UDP 端口
 int net_recv_udp(char *buf, int len);  // 🔥 接收 UDP 数据（阻塞）
+struct net_sockaddr {
+    uint32_t addr;  /* host byte order */
+    uint16_t port;
+    uint16_t reserved;
+};
+int net_socket(void);
+int net_socket_bind(int socket_fd, int port);
+int net_socket_sendto(int socket_fd, const char *ip, int port,
+                      const void *data, int len);
+int net_socket_recvfrom(int socket_fd, void *buf, int capacity,
+                        struct net_sockaddr *source);
+int net_socket_close(int socket_fd);
 // int net_raw_dump_rx_desc(void);  // 🔥 暂时注释掉
 
 // 用户缓冲区描述符（用于安全传递大块数据）
