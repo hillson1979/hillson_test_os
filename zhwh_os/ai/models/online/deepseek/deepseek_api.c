@@ -16,11 +16,24 @@
 #define DEEPSEEK_MAGIC_3 '1'
 #define DEEPSEEK_HEADER_SIZE 8
 #define DEEPSEEK_TIMEOUT_SECONDS 60u
+#define DEEPSEEK_RETRY_SECONDS 5u
+#define DEEPSEEK_RX_DRAIN_LIMIT 16
 
 static uint32_t g_request_id;
 static uint32_t g_request_start;
 static int g_request_active;
 static int g_socket_fd = -1;
+static int g_last_stage;
+static int g_last_transport_result;
+static char g_request_packet[512];
+static int g_request_packet_len;
+static char g_bridge_ip[32];
+static int g_bridge_port;
+static uint32_t g_last_send;
+
+int deepseek_api_last_stage(void) { return g_last_stage; }
+int deepseek_api_last_transport_result(void) { return g_last_transport_result; }
+int deepseek_api_socket_fd(void) { return g_socket_fd; }
 
 static void deepseek_close_socket(void)
 {
@@ -51,9 +64,11 @@ static int deepseek_ensure_socket(void)
 int deepseek_api_begin(const char *bridge_ip, int bridge_port,
                        uint32_t request_id, const char *prompt)
 {
-    char packet[512];
     int prompt_len = 0;
+    int i;
 
+    g_last_stage = 0;
+    g_last_transport_result = 0;
     if (!bridge_ip || !prompt)
         return -1;
     if (g_request_active &&
@@ -62,23 +77,38 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
         return -7;
     g_request_active = 0;
     while (prompt[prompt_len] &&
-           prompt_len < (int)sizeof(packet) - DEEPSEEK_HEADER_SIZE - 1)
+           prompt_len < (int)sizeof(g_request_packet) -
+                        DEEPSEEK_HEADER_SIZE - 1)
         ++prompt_len;
     if (prompt[prompt_len])
         return -2;
 
-    packet[0] = DEEPSEEK_MAGIC_0; packet[1] = DEEPSEEK_MAGIC_1;
-    packet[2] = DEEPSEEK_MAGIC_2; packet[3] = DEEPSEEK_MAGIC_3;
-    packet[4] = (char)(request_id >> 24); packet[5] = (char)(request_id >> 16);
-    packet[6] = (char)(request_id >> 8);  packet[7] = (char)request_id;
-    memcpy(packet + DEEPSEEK_HEADER_SIZE, prompt, prompt_len);
+    g_request_packet[0] = DEEPSEEK_MAGIC_0;
+    g_request_packet[1] = DEEPSEEK_MAGIC_1;
+    g_request_packet[2] = DEEPSEEK_MAGIC_2;
+    g_request_packet[3] = DEEPSEEK_MAGIC_3;
+    g_request_packet[4] = (char)(request_id >> 24);
+    g_request_packet[5] = (char)(request_id >> 16);
+    g_request_packet[6] = (char)(request_id >> 8);
+    g_request_packet[7] = (char)request_id;
+    memcpy(g_request_packet + DEEPSEEK_HEADER_SIZE, prompt, prompt_len);
+    g_request_packet_len = DEEPSEEK_HEADER_SIZE + prompt_len;
+    for (i = 0; bridge_ip[i] && i < (int)sizeof(g_bridge_ip) - 1; ++i)
+        g_bridge_ip[i] = bridge_ip[i];
+    g_bridge_ip[i] = 0;
+    g_bridge_port = bridge_port;
 
+    g_last_stage = 1; /* selecting network device */
     if (net_set_device("wlan1") < 0)
         return -3;
+    g_last_stage = 2; /* creating/binding persistent UDP socket */
     if (deepseek_ensure_socket() < 0)
         return -3;
-    if (net_socket_sendto(g_socket_fd, bridge_ip, bridge_port, packet,
-                          DEEPSEEK_HEADER_SIZE + prompt_len) < 0) {
+    g_last_stage = 3; /* transmitting HAI1 request */
+    g_last_transport_result = net_socket_sendto(
+        g_socket_fd, g_bridge_ip, g_bridge_port, g_request_packet,
+        g_request_packet_len);
+    if (g_last_transport_result < 0) {
         /* Keep the bound UDP endpoint even when one transmission fails.
          * A transient device/ARP error is not a socket-lifetime event, and
          * closing here reintroduced the second-request create/bind cycle. */
@@ -87,7 +117,9 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
 
     g_request_id = request_id;
     g_request_start = time_seconds();
+    g_last_send = g_request_start;
     g_request_active = 1;
+    g_last_stage = 4; /* transmitted, waiting for matching reply */
     return 0;
 }
 
@@ -98,6 +130,8 @@ int deepseek_api_poll(char *answer, int answer_capacity)
     char reply[1400];
     struct net_sockaddr source;
     int received;
+    int drain;
+    uint32_t now;
 
     if (!answer || answer_capacity < 2)
         return -1;
@@ -108,30 +142,44 @@ int deepseek_api_poll(char *answer, int answer_capacity)
      * hook is not guaranteed to run. Progress the AIC async RX transfer using
      * its dedicated bounded syscall before checking the UDP slot. */
     (void)net_poll_rx_step();
-    received = net_socket_recvfrom(g_socket_fd, reply, sizeof(reply), &source);
-    if (received > DEEPSEEK_HEADER_SIZE &&
-        reply[0] == DEEPSEEK_MAGIC_0 &&
-        reply[1] == DEEPSEEK_MAGIC_1 &&
-        reply[2] == DEEPSEEK_MAGIC_2 &&
-        reply[3] == DEEPSEEK_MAGIC_3 &&
-        (uint8_t)reply[4] == (uint8_t)(g_request_id >> 24) &&
-        (uint8_t)reply[5] == (uint8_t)(g_request_id >> 16) &&
-        (uint8_t)reply[6] == (uint8_t)(g_request_id >> 8) &&
-        (uint8_t)reply[7] == (uint8_t)g_request_id) {
-        int payload = received - DEEPSEEK_HEADER_SIZE;
-        if (payload >= answer_capacity)
-            payload = answer_capacity - 1;
-        memcpy(answer, reply + DEEPSEEK_HEADER_SIZE, payload);
-        answer[payload] = 0;
-        g_request_active = 0;
-        return payload;
+    for (drain = 0; drain < DEEPSEEK_RX_DRAIN_LIMIT; ++drain) {
+        received = net_socket_recvfrom(g_socket_fd, reply, sizeof(reply),
+                                       &source);
+        if (received <= 0)
+            break;
+        if (received > DEEPSEEK_HEADER_SIZE &&
+            reply[0] == DEEPSEEK_MAGIC_0 &&
+            reply[1] == DEEPSEEK_MAGIC_1 &&
+            reply[2] == DEEPSEEK_MAGIC_2 &&
+            reply[3] == DEEPSEEK_MAGIC_3 &&
+            (uint8_t)reply[4] == (uint8_t)(g_request_id >> 24) &&
+            (uint8_t)reply[5] == (uint8_t)(g_request_id >> 16) &&
+            (uint8_t)reply[6] == (uint8_t)(g_request_id >> 8) &&
+            (uint8_t)reply[7] == (uint8_t)g_request_id) {
+            int payload = received - DEEPSEEK_HEADER_SIZE;
+            if (payload >= answer_capacity)
+                payload = answer_capacity - 1;
+            memcpy(answer, reply + DEEPSEEK_HEADER_SIZE, payload);
+            answer[payload] = 0;
+            g_request_active = 0;
+            return payload;
+        }
     }
 
-    if ((uint32_t)(time_seconds() - g_request_start) >=
-        DEEPSEEK_TIMEOUT_SECONDS) {
+    now = time_seconds();
+    if ((uint32_t)(now - g_request_start) >= DEEPSEEK_TIMEOUT_SECONDS) {
         g_request_active = 0;
         answer[0] = 0;
         return -5;
+    }
+    if ((uint32_t)(now - g_last_send) >= DEEPSEEK_RETRY_SECONDS) {
+        /* UDP is intentionally connectionless.  Reuse the same socket and
+         * request id so a lost Wi-Fi/USB transmission can recover without
+         * creating duplicate model work on a caching bridge. */
+        g_last_transport_result = net_socket_sendto(
+            g_socket_fd, g_bridge_ip, g_bridge_port, g_request_packet,
+            g_request_packet_len);
+        g_last_send = now;
     }
     return 0;
 }

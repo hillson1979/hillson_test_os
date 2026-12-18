@@ -4,10 +4,13 @@ import argparse
 import json
 import os
 import socket
+import time
 import urllib.request
 from urllib.error import HTTPError, URLError
 
 MAGIC = b"HAI1"
+REPLY_CACHE_SECONDS = 120.0
+REPLY_CACHE_MAX = 32
 
 # DeepSeek does not run HillsonOS syscalls itself.  It requests one of these
 # names, and the OS validates and executes the registered read-only agent.
@@ -58,6 +61,7 @@ def main():
         raise SystemExit("Set DEEPSEEK_API_KEY before starting the bridge")
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.bind((args.listen, args.port))
+    reply_cache = {}
     print(f"DeepSeek bridge listening on {args.listen}:{args.port}", flush=True)
     while True:
         try:
@@ -76,6 +80,17 @@ def main():
                     flush=True,
                 )
                 continue
+            cache_key = (peer[0], peer[1], request_id, packet[8:])
+            cached = reply_cache.get(cache_key)
+            now = time.monotonic()
+            if cached and now - cached[0] <= REPLY_CACHE_SECONDS:
+                sent = udp.sendto(cached[1], peer)
+                print(
+                    f"UDP duplicate request_id={request_id}; "
+                    f"cached reply sent={sent} target={peer[0]}:{peer[1]}",
+                    flush=True,
+                )
+                continue
             prompt = packet[8:].decode("utf-8")
             try:
                 answer = ask(args.api_url, args.model, key, prompt,
@@ -85,6 +100,10 @@ def main():
             payload = answer.encode("utf-8")[:1392]
             reply_packet = packet[:8] + payload
             sent = udp.sendto(reply_packet, peer)
+            reply_cache[cache_key] = (now, reply_packet)
+            if len(reply_cache) > REPLY_CACHE_MAX:
+                oldest = min(reply_cache, key=lambda item: reply_cache[item][0])
+                del reply_cache[oldest]
             print(
                 f"{peer[0]}:{peer[1]} request_id={request_id} "
                 f"prompt={len(packet)-8} reply={len(payload)} sent={sent} "

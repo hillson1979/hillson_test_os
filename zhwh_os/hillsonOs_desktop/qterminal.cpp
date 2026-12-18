@@ -112,13 +112,13 @@ void QTerminal::runAgentAsk(const char *prompt) {
                                 ++g_agentRequestId, prompt);
     if (rc < 0) {
         appendOutput(rc == -7 ? "[ai agent] Another DeepSeek request is active.\n" :
-                     "[ai agent] Could not send request to bridge.\n");
+                     "[ai agent] Could not send UDP request; see AI window diagnostics.\n");
         return;
     }
     m_agentAskPending = true;
     m_agentToolCalls = 0;
     m_agentLastPoll = time_seconds();
-    appendOutput("[ai agent] Request sent; waiting up to 60 seconds.\n");
+    appendOutput("[ai agent] UDP sent from port 45001; waiting up to 60 seconds.\n");
 }
 
 // PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)

@@ -476,13 +476,25 @@ void QIAssistant::askGranite(const char *prompt)
     if (rc < 0) {
         append("[API] Could not start DeepSeek request, error=");
         appendNumber((uint32_t)(-rc));
+        append(" stage=");
+        appendNumber((uint32_t)deepseek_api_last_stage());
+        append(" transport=");
+        int tx = deepseek_api_last_transport_result();
+        if (tx < 0) { append("-"); appendNumber((uint32_t)(-tx)); }
+        else appendNumber((uint32_t)tx);
         appendLine("");
         return;
     }
     m_remotePending = true;
     m_remoteToolCalls = 0;
     m_remoteLastPoll = time_seconds();
-    appendLine("[ai agent] Request sent; waiting up to 60 seconds. You can keep using the desktop.");
+    append("[ai agent] UDP sent: request_id=");
+    appendNumber(g_aiRequestId);
+    append(" socket=");
+    appendNumber((uint32_t)deepseek_api_socket_fd());
+    append(" bytes=");
+    appendNumber((uint32_t)deepseek_api_last_transport_result());
+    appendLine(" source=45001; waiting up to 60 seconds.");
 }
 
 void QIAssistant::executeCommand()
