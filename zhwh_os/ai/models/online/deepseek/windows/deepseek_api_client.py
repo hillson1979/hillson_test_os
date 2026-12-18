@@ -9,8 +9,27 @@ from urllib.error import HTTPError, URLError
 
 MAGIC = b"HAI1"
 
+# DeepSeek does not run HillsonOS syscalls itself.  It requests one of these
+# names, and the OS validates and executes the registered read-only agent.
+# Keeping the allow-list on both sides prevents model text from becoming an
+# arbitrary shell command.
+AGENT_SYSTEM_PROMPT = """You are the remote reasoning model for HillsonOS.
+HillsonOS can execute only these registered read-only local agents:
+- system_status: read current memory totals, free pages and used pages
+- memory_check: run a read-only memory health check
+
+When the user needs current/local HillsonOS information, do not claim that you
+cannot execute commands. Request exactly one suitable agent by replying with
+exactly [[CALL:system_status]] or [[CALL:memory_check]], with no other text.
+Never invent a different tool name and never output shell commands as a tool
+call. When the user message starts with "Agent result:", use that supplied
+result to answer the user normally and do not request the same agent again.
+For questions that do not require local state, answer normally.
+"""
+
 def ask(url, model, api_key, prompt, timeout):
     body = json.dumps({"model": model, "messages": [
+        {"role": "system", "content": AGENT_SYSTEM_PROMPT},
         {"role": "user", "content": prompt}], "stream": False}).encode()
     req = urllib.request.Request(url, body, {
         "Content-Type": "application/json",

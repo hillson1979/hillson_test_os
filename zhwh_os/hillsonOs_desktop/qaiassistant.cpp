@@ -388,13 +388,13 @@ void QIAssistant::showHelp()
     appendLine("  note TEXT  - save a note in /ai_memory.log");
     appendLine("  memory     - display saved notes");
     appendLine("  clear      - clear this window");
-    appendLine("  ai agent server IPv4 - set Granite host bridge address");
-    appendLine("  ai agent ask TEXT - ask Granite as a local read-only Agent");
+    appendLine("  ai agent server IPv4 - set DeepSeek host bridge address");
+    appendLine("  ai agent ask TEXT - ask DeepSeek as a local read-only Agent");
     appendLine("  ai agent ebpf - run the eBPF-Lite safety sample");
     appendLine("  api server IPv4 - alias for ai agent server");
-    appendLine("  ask TEXT   - ask Granite and enter ask> conversation mode");
+    appendLine("  ask TEXT   - ask DeepSeek and enter ask> conversation mode");
     appendLine("  exit       - leave ask> conversation mode");
-    appendLine("  Granite may call read-only system_status/memory_check agents");
+    appendLine("  DeepSeek may call read-only system_status/memory_check agents");
     appendLine("  ai file load --test SIZE - test bytes (e.g. 1M, 5M, 100M; K/M)");
     appendLine("  ai file load --all - load and retain the complete GGUF model");
     appendLine("  ai log       - show the newest AI runtime log in this window");
