@@ -523,6 +523,17 @@ int net_poll_rx(void) {
     return ret;
 }
 
+int net_poll_rx_step(void) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_NET_POLL_RX_STEP)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
 // 🔥 转储寄存器状态系统调用
 int net_dump_regs(const char *dev_name) {
     int ret;

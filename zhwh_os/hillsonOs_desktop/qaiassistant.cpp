@@ -5,6 +5,7 @@
 #include "../ai/agent/include/agent.h"
 #include "../ai/agent/include/orchestrator.h"
 #include "../ai/agent/include/ebpf.h"
+#include "../ai/models/online/deepseek/deepseek_api.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
@@ -13,12 +14,9 @@ extern "C" {
 extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 
 #define AI_GATEWAY_PORT 7778
-#define AI_GATEWAY_REPLY_PORT 45001
-#define AI_GATEWAY_PACKET_MAX 1400
 
 static char g_aiGatewayIP[16];
 static uint32_t g_aiRequestId;
-static int g_aiLastNetError;
 static int text_equal(const char *a, const char *b);
 static int orch_status_agent(const char *input, char *out, uint32_t cap);
 static int orch_diagnostic_agent(const char *input, char *out, uint32_t cap);
@@ -28,57 +26,6 @@ static int orch_diagnostic_agent(const char *input, char *out, uint32_t cap);
 static int ai_inference_model_is_loaded(void) { return 0; }
 static int ai_inference_test_load_model(uint32_t, void (*)(uint32_t)) { return -1; }
 static int ai_inference_load_model(void (*)(uint32_t)) { return -1; }
-
-static int ai_wifi_status()
-{
-    int result;
-    __asm__ volatile("int $0x80" : "=a"(result) : "a"(35)
-                     : "memory", "cc");
-    return result;
-}
-
-static int ai_net_bind_udp(int port)
-{
-    int result;
-    __asm__ volatile("int $0x80" : "=a"(result) : "a"(52), "b"(port)
-                     : "memory", "cc");
-    return result;
-}
-
-static int ai_net_poll_rx()
-{
-    int result;
-    __asm__ volatile("int $0x80" : "=a"(result) : "a"(47)
-                     : "memory", "cc");
-    return result;
-}
-
-static int ai_net_set_device(const char *name)
-{
-    int result;
-    __asm__ volatile("int $0x80" : "=a"(result)
-                     : "a"(46), "b"(name)
-                     : "memory", "cc");
-    return result;
-}
-
-static int ai_net_recv_udp(char *buffer, int capacity)
-{
-    int result;
-    __asm__ volatile("int $0x80" : "=a"(result)
-                     : "a"(53), "b"(buffer), "c"(capacity)
-                     : "memory", "cc");
-    return result;
-}
-
-static int ai_net_send_udp(const char *ip, int port, const char *data, int len)
-{
-    int result;
-    __asm__ volatile("int $0x80" : "=a"(result)
-                     : "a"(45), "b"(ip), "c"(port), "d"(data), "S"(len)
-                     : "memory", "cc");
-    return result;
-}
 
 static int ai_valid_ipv4(const char *ip)
 {
@@ -98,71 +45,6 @@ static int ai_valid_ipv4(const char *ip)
         return *p == 0 && octets == 4;
     }
     return 0;
-}
-
-static int ai_ask_gateway(const char *prompt, char *reply, int reply_cap)
-{
-    /* Protocol and timeout implementation live in ai/agent now.  The desktop
-     * only supplies the configured bridge address and renders the result. */
-    return ai_agent_remote_request(g_aiGatewayIP, AI_GATEWAY_PORT,
-                                   prompt, reply, reply_cap);
-#if 0
-    char request[512];
-    char packet[AI_GATEWAY_PACKET_MAX + 1];
-    int prompt_len = 0;
-    while (prompt[prompt_len] && prompt_len < (int)sizeof(request) - 8)
-        ++prompt_len;
-    if (!prompt_len || prompt[prompt_len]) return -2;
-    request[0] = 'H'; request[1] = 'A'; request[2] = 'I'; request[3] = '1';
-    uint32_t request_id = ++g_aiRequestId;
-    request[4] = (char)(request_id >> 24);
-    request[5] = (char)(request_id >> 16);
-    request[6] = (char)(request_id >> 8);
-    request[7] = (char)request_id;
-    for (int i = 0; i < prompt_len; ++i) request[8 + i] = prompt[i];
-
-    g_aiLastNetError = 0;
-    int wifi = ai_wifi_status();
-    if (wifi != 8) { g_aiLastNetError = wifi; return -6; }
-    int dev_rc = ai_net_set_device("wlan1");
-    if (dev_rc < 0) { g_aiLastNetError = dev_rc; return -6; }
-    int bind_rc = ai_net_bind_udp(AI_GATEWAY_REPLY_PORT);
-    if (bind_rc < 0) { g_aiLastNetError = bind_rc; return -3; }
-    /* The kernel currently exposes one UDP receive slot.  Consume any late
-     * reply from the previous request before sending a new request ID. */
-    for (int stale = 0; stale < 8; ++stale) {
-        int n = ai_net_recv_udp(packet, AI_GATEWAY_PACKET_MAX);
-        if (n < 0) break;
-    }
-    int sent = ai_net_send_udp(g_aiGatewayIP, AI_GATEWAY_PORT,
-                               request, prompt_len + 8);
-    if (sent < 0) {
-        g_aiLastNetError = sent;
-        return -4;
-    }
-
-    /* UDP has no connect timeout: pump RX and desktop input for a bounded
-     * three minutes, checking the single kernel datagram slot once per second. */
-    uint32_t start = time_seconds();
-    for (int elapsed = 0; elapsed < 180; ++elapsed) {
-        ai_net_poll_rx();
-        int n = ai_net_recv_udp(packet, AI_GATEWAY_PACKET_MAX);
-        if (n >= 8 && packet[0] == 'H' && packet[1] == 'A' &&
-            packet[2] == 'I' && packet[3] == '1' &&
-            packet[4] == request[4] && packet[5] == request[5] &&
-            packet[6] == request[6] && packet[7] == request[7]) {
-            int out = n - 8;
-            if (out >= reply_cap) out = reply_cap - 1;
-            for (int i = 0; i < out; ++i) reply[i] = packet[8 + i];
-            reply[out] = 0;
-            return out;
-        }
-        desktop_ai_load_pump(0, elapsed == 0);
-        while ((uint32_t)(time_seconds() - start) < (uint32_t)(elapsed + 1))
-            __asm__ volatile("int $0x80" : : "a"(3) : "memory", "cc");
-    }
-    return -5;
-#endif
 }
 
 /* Remote DeepSeek may request only these registered, read-only local agents.
@@ -314,6 +196,9 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_liveLogLen = 0;
     m_lastEbpfRun = time_seconds();
     m_ttyId = tty_create();
+    m_remotePending = false;
+    m_remoteToolCalls = 0;
+    m_remoteLastPoll = time_seconds();
     m_liveLog[0] = 0;
     m_output[0] = 0;
     m_command[0] = 0;
@@ -376,25 +261,80 @@ void QIAssistant::runEbpfAgent(bool automatic)
         if (!automatic) appendLine("[ai agent] Remote log not sent: configure ai agent server first.");
         return;
     }
-    rc = ai_net_set_device("wlan1");
-    if (rc >= 0) rc = ai_net_send_udp(g_aiGatewayIP, 7778, report, used);
+    rc = net_set_device("wlan1");
+    if (rc >= 0) rc = net_send_udp(g_aiGatewayIP, 7778, report, used);
     if (!automatic) {
         if (rc < 0) { append("[ai agent] Remote eBPF log send failed, error="); appendNumber((uint32_t)(-rc)); appendLine(""); }
         else appendLine("[ai agent] Telemetry sent to remote_log.py at UDP 7778.");
     }
 }
 
-void QIAssistant::periodicAgent()
+int QIAssistant::periodicAgent()
 {
+    int output_changed = 0;
     uint32_t now = time_seconds();
-    if ((uint32_t)(now - m_lastEbpfRun) < 600U) return;
+    if (m_remotePending && now != m_remoteLastPoll) {
+        char answer[1200];
+        m_remoteLastPoll = now;
+        int rc = deepseek_api_poll(answer, sizeof(answer));
+        if (rc != 0) {
+            m_remotePending = false;
+            if (rc < 0) {
+                if (rc == -5) appendLine("[API] DeepSeek bridge timed out after 60 seconds.");
+                else { append("[API] DeepSeek request failed, error="); appendNumber((uint32_t)(-rc)); appendLine(""); }
+            } else {
+                char agent_name[32];
+                if (ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
+                    char agent_result[AI_ORCH_RESULT_MAX];
+                    char continuation[256];
+                    if (m_remoteToolCalls >= 3) {
+                        appendLine("[Agent] Tool-call limit reached; no additional action was run.");
+                    } else if (ai_run_remote_agent(agent_name, agent_result,
+                                                   sizeof(agent_result)) != 0) {
+                        appendLine("[Agent] Tool failed; refusing further tool calls.");
+                    } else {
+                        ++m_remoteToolCalls;
+                        append("[ai agent] Running read-only local agent: ");
+                        appendLine(agent_name);
+                        const char *prefix = "Agent result: ";
+                        int n = 0;
+                        while (*prefix && n < (int)sizeof(continuation) - 1)
+                            continuation[n++] = *prefix++;
+                        for (int i = 0; agent_result[i] &&
+                             n < (int)sizeof(continuation) - 1; ++i)
+                            continuation[n++] = agent_result[i];
+                        continuation[n] = 0;
+                        uint32_t request_id = ++g_aiRequestId;
+                        rc = deepseek_api_begin(g_aiGatewayIP, AI_GATEWAY_PORT,
+                                                request_id, continuation);
+                        if (rc == 0) {
+                            m_remotePending = true;
+                            m_remoteLastPoll = now;
+                            appendLine("[ai agent] Continuing with local result...");
+                        } else {
+                            append("[API] Could not send Agent result, error=");
+                            appendNumber((uint32_t)(-rc));
+                            appendLine("");
+                        }
+                    }
+                } else {
+                    appendLine("[ai agent] DeepSeek response received:");
+                    appendLine(answer);
+                }
+            }
+            output_changed = 1;
+        }
+    }
+
+    if ((uint32_t)(now - m_lastEbpfRun) < 600U) return output_changed;
     m_lastEbpfRun = now;
     runEbpfAgent(true);
+    return 1;
 }
 
-extern "C" void aiassistant_periodic(void)
+extern "C" int aiassistant_periodic(void)
 {
-    if (g_aiWindow) g_aiWindow->periodicAgent();
+    return g_aiWindow ? g_aiWindow->periodicAgent() : 0;
 }
 
 void QIAssistant::append(const char *s)
@@ -527,59 +467,22 @@ void QIAssistant::askGranite(const char *prompt)
         appendLine("[API] Set relay first: api server <relay IPv4>");
         return;
     }
-    char answer[1200];
-    char agent_name[32];
-    char agent_result[AI_ORCH_RESULT_MAX];
-    char continuation[256];
-    const char *next_prompt = prompt;
-    int tool_calls = 0;
-    appendLine("[ai agent] request sent to DeepSeek; waiting up to 180 seconds...");
-    for (int round = 0; round < 4; ++round) {
-        desktop_ai_load_pump(0, 1);
-        int rc = ai_ask_gateway(next_prompt, answer, sizeof(answer));
-        if (rc < 0) {
-            if (round == 0 && rc == -2) appendLine("[API] Prompt is empty or exceeds 504 bytes.");
-            else if (rc == -3) appendLine("[API] Could not bind UDP reply port 45001.");
-            else if (rc == -6) {
-                append("[API] Wi-Fi/device setup failed (status/result=");
-                if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
-                else appendNumber((uint32_t)g_aiLastNetError);
-                appendLine("). Check wifi status and wlan1 enumeration.");
-            }
-            else if (rc == -4) {
-                append("[API] UDP send failed, kernel error=");
-                if (g_aiLastNetError < 0) { append("-"); appendNumber((uint32_t)(-g_aiLastNetError)); }
-                else appendNumber((uint32_t)g_aiLastNetError);
-                appendLine("");
-                appendLine("[API] Check bridge IP, wlan1 selection, and same-LAN reachability.");
-            } else appendLine("[API] Relay timed out; verify relay IP and service.");
-            return;
-        }
-        if (!ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
-            appendLine("[ai agent] DeepSeek response received:");
-            appendLine(answer);
-            return;
-        }
-        if (tool_calls >= 3) {
-            appendLine("[Agent] Tool-call limit reached; no additional action was run.");
-            return;
-        }
-        ++tool_calls;
-        append("[ai agent] DeepSeek requested local agent: "); append(agent_name); appendLine("");
-        agent_result[0] = 0;
-        if (ai_run_remote_agent(agent_name, agent_result, sizeof(agent_result)) != 0) {
-            appendLine("[Agent] Tool failed; refusing further tool calls.");
-            return;
-        }
-        const char *prefix = "Agent result: ";
-        int n = 0;
-        while (*prefix && n < (int)sizeof(continuation) - 1) continuation[n++] = *prefix++;
-        for (int i = 0; agent_result[i] && n < (int)sizeof(continuation) - 1; ++i)
-            continuation[n++] = agent_result[i];
-        continuation[n] = 0;
-        next_prompt = continuation;
+    if (m_remotePending) {
+        appendLine("[API] A DeepSeek request is already in progress.");
+        return;
     }
-    appendLine("[Agent] Reached the maximum of 3 tool calls for one turn.");
+    int rc = deepseek_api_begin(g_aiGatewayIP, AI_GATEWAY_PORT,
+                                ++g_aiRequestId, prompt);
+    if (rc < 0) {
+        append("[API] Could not start DeepSeek request, error=");
+        appendNumber((uint32_t)(-rc));
+        appendLine("");
+        return;
+    }
+    m_remotePending = true;
+    m_remoteToolCalls = 0;
+    m_remoteLastPoll = time_seconds();
+    appendLine("[ai agent] Request sent; waiting up to 60 seconds. You can keep using the desktop.");
 }
 
 void QIAssistant::executeCommand()

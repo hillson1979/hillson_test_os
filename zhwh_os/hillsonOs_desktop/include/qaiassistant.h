@@ -13,7 +13,7 @@ public:
     bool keyPressQt(int qtKey, int unicode, bool shift);
     void reportLoadProgress(uint32_t percent);
     bool refreshLiveLog();
-    void periodicAgent();
+    int periodicAgent();
     void beginLoadProgress();
     void endLoadProgress(bool success);
 private:
@@ -43,6 +43,9 @@ private:
     int m_liveLogLen;
     uint32_t m_lastEbpfRun;
     int m_ttyId;
+    bool m_remotePending;
+    int m_remoteToolCalls;
+    uint32_t m_remoteLastPoll;
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,

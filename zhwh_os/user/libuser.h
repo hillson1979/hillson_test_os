@@ -22,6 +22,7 @@
 #define SYS_READ 22
 #define SYS_LSEEK 23
 #define SYS_TTY_CREATE 98
+#define SYS_NET_POLL_RX_STEP 103
 #define SYS_TTY_READ 99
 #define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
@@ -149,6 +150,7 @@ int e1000_init_user(const char *dev_name);  // 🔥 初始化 E1000 网卡（指
 int net_send_udp(const char *ip, int port, const char *data, int len);  // 发送 UDP 包
 int net_set_device(const char *dev_name);  // 设置当前使用的网卡
 int net_poll_rx(void);  // 🔥 轮询RX（调试用）
+int net_poll_rx_step(void);  // bounded AIC Wi-Fi RX progress step
 int net_dump_regs(const char *dev_name);  // 🔥 转储网卡寄存器状态（指定设备）
 int net_arp(const char *dev_name, int scan);  // 🔥 ARP 命令（指定设备，scan=1 扫描并更新缓存，scan=0 仅显示）
 int net_dump_rx_regs(const char *dev_name);  // 🔥 转储 RX 寄存器（指定设备）

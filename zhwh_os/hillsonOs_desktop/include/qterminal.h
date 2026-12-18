@@ -48,6 +48,9 @@ private:
     int   m_usbLogOffset;
     int   m_ttyId;
     int   m_execPid;
+    bool  m_agentAskPending;
+    int   m_agentToolCalls;
+    uint32_t m_agentLastPoll;
 
     void showUsbLogPage();
     bool drainTtyOutput();

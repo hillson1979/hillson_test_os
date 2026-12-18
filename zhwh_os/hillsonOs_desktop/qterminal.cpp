@@ -9,6 +9,7 @@
 #include "qdesktopwindow.h"
 #include "qpainter.h"
 #include "qaiassistant.h"
+#include "../ai/models/online/deepseek/deepseek_api.h"
 #include "../qt/include/qnamespace_qt.h"
 
 extern "C" {
@@ -85,42 +86,6 @@ static bool term_agent_call(const char *text, char *name, int cap) {
     return false;
 }
 
-static int terminal_gateway_request(const char *prompt, char *reply, int cap) {
-    char tx[512], rx[1400];
-    int len = 0;
-    while (prompt[len] && len < 504) ++len;
-    if (!len || prompt[len]) return -2;
-    tx[0]='H'; tx[1]='A'; tx[2]='I'; tx[3]='1';
-    unsigned int id = ++g_agentRequestId;
-    tx[4]=(char)(id>>24); tx[5]=(char)(id>>16); tx[6]=(char)(id>>8); tx[7]=(char)id;
-    for (int i=0;i<len;i++) tx[8+i]=prompt[i];
-    int wifi;
-    __asm__ volatile("int $0x80":"=a"(wifi):"a"(35):"memory","cc");
-    if (wifi != 8) return -6;
-    if (net_set_device("wlan1") < 0 || net_bind_udp(45001) < 0) return -3;
-    for (int i=0;i<8;i++) if (net_recv_udp(rx,sizeof(rx)) < 0) break;
-    int sent=net_send_udp(g_agentGatewayIP,7777,tx,len+8);
-    if (sent < 0) return -4;
-    unsigned int start=time_seconds();
-    for (int sec=0;sec<180;sec++) {
-        (void)net_poll_rx();
-        int n=net_recv_udp(rx,sizeof(rx));
-        if (n>=8 && rx[0]=='H' && rx[1]=='A' && rx[2]=='I' && rx[3]=='1' &&
-            rx[4]==tx[4] && rx[5]==tx[5] && rx[6]==tx[6] && rx[7]==tx[7]) {
-            int out=n-8; if(out>=cap) out=cap-1;
-            for(int i=0;i<out;i++) reply[i]=rx[8+i];
-            reply[out]=0; return out;
-        }
-        unsigned int now=time_seconds();
-        desktop_ai_load_pump(0, sec == 0);
-        while ((unsigned int)(now-start) < (unsigned int)(sec+1)) {
-            desktop_ai_load_pump(0, 0);
-            now=time_seconds();
-        }
-    }
-    return -5;
-}
-
 static int terminal_run_readonly_agent(const char *name, char *out, int cap) {
     struct ai_mem_stats st;
     if (ai_get_mem_stats(&st) != 0) return -1;
@@ -142,19 +107,18 @@ static int terminal_run_readonly_agent(const char *name, char *out, int cap) {
 
 void QTerminal::runAgentAsk(const char *prompt) {
     if (!g_agentGatewayIP[0]) { appendOutput("Agent bridge not set. Use: ai agent server <IPv4>\n"); return; }
-    char answer[1200], tool[32], result[160], followup[256];
-    const char *next=prompt;
-    for(int calls=0;calls<=3;calls++) {
-        appendOutput(calls ? "[ai agent] Local data returned to Granite...\n" : "[ai agent] Asking remote Granite (timeout 180s)...\n");
-        int rc=terminal_gateway_request(next,answer,sizeof(answer));
-        if(rc<0) { appendOutput(rc==-6?"Wi-Fi disconnected.\n":rc==-5?"Granite bridge timed out.\n":"Agent UDP request failed.\n"); return; }
-        if(!term_agent_call(answer,tool,sizeof(tool))) { appendOutput("Granite: "); appendOutput(answer); appendOutput("\n"); return; }
-        if(calls==3) { appendOutput("Agent tool-call limit reached.\n"); return; }
-        appendOutput("Running read-only local agent: "); appendOutput(tool); appendOutput("\n");
-        if(terminal_run_readonly_agent(tool,result,sizeof(result))!=0) { appendOutput("Local agent failed.\n"); return; }
-        const char *p="Agent result: "; int n=0; while(*p&&n<(int)sizeof(followup)-1)followup[n++]=*p++;
-        p=result; while(*p&&n<(int)sizeof(followup)-1)followup[n++]=*p++; followup[n]=0; next=followup;
+    if (m_agentAskPending) { appendOutput("[ai agent] A request is already in progress.\n"); return; }
+    int rc = deepseek_api_begin(g_agentGatewayIP, 7778,
+                                ++g_agentRequestId, prompt);
+    if (rc < 0) {
+        appendOutput(rc == -7 ? "[ai agent] Another DeepSeek request is active.\n" :
+                     "[ai agent] Could not send request to bridge.\n");
+        return;
     }
+    m_agentAskPending = true;
+    m_agentToolCalls = 0;
+    m_agentLastPoll = time_seconds();
+    appendOutput("[ai agent] Request sent; waiting up to 60 seconds.\n");
 }
 
 // PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
@@ -221,6 +185,9 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_usbLogOffset = 0;
     m_ttyId = tty_create();
     m_execPid = -1;
+    m_agentAskPending = false;
+    m_agentToolCalls = 0;
+    m_agentLastPoll = time_seconds();
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
@@ -244,9 +211,67 @@ bool QTerminal::drainTtyOutput() {
 }
 
 bool QTerminal::periodic() {
-    if (m_execPid < 0) return false;
+    bool output_changed = false;
 
-    bool output_changed = drainTtyOutput();
+    if (m_agentAskPending) {
+        uint32_t now = time_seconds();
+        if (now != m_agentLastPoll) {
+            char answer[1200];
+            m_agentLastPoll = now;
+            int rc = deepseek_api_poll(answer, sizeof(answer));
+            if (rc != 0) {
+                m_agentAskPending = false;
+                output_changed = true;
+                if (rc < 0) {
+                    appendOutput(rc == -5 ? "[ai agent] Bridge timed out after 60 seconds.\n" :
+                                            "[ai agent] Remote request failed.\n");
+                } else {
+                    char tool[32];
+                    if (term_agent_call(answer, tool, sizeof(tool))) {
+                        if (m_agentToolCalls >= 3) {
+                            appendOutput("[ai agent] Tool-call limit reached.\n");
+                        } else {
+                            char result[160], followup[256];
+                            appendOutput("[ai agent] Running read-only local agent: ");
+                            appendOutput(tool);
+                            appendOutput("\n");
+                            if (terminal_run_readonly_agent(tool, result,
+                                                           sizeof(result)) != 0) {
+                                appendOutput("[ai agent] Local agent failed.\n");
+                            } else {
+                                const char *p = "Agent result: ";
+                                int n = 0;
+                                while (*p && n < (int)sizeof(followup) - 1)
+                                    followup[n++] = *p++;
+                                p = result;
+                                while (*p && n < (int)sizeof(followup) - 1)
+                                    followup[n++] = *p++;
+                                followup[n] = 0;
+                                rc = deepseek_api_begin(g_agentGatewayIP, 7778,
+                                                        ++g_agentRequestId, followup);
+                                if (rc == 0) {
+                                    ++m_agentToolCalls;
+                                    m_agentAskPending = true;
+                                    m_agentLastPoll = now;
+                                    appendOutput("[ai agent] Sending local result to DeepSeek...\n");
+                                } else {
+                                    appendOutput("[ai agent] Could not send local result.\n");
+                                }
+                            }
+                        }
+                    } else {
+                        appendOutput("DeepSeek: ");
+                        appendOutput(answer);
+                        appendOutput("\n");
+                    }
+                }
+            }
+        }
+    }
+
+    if (m_execPid < 0) return output_changed;
+
+    output_changed = drainTtyOutput() || output_changed;
     int state = task_state(m_execPid);
     if (state < 0 || state == 2) {
         int pid = m_execPid;

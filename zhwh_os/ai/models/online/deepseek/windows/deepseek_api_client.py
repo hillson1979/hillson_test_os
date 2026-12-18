@@ -32,7 +32,7 @@ def main():
     p.add_argument("--port", type=int, default=7778)
     p.add_argument("--api-url", default="https://api.deepseek.com/chat/completions")
     p.add_argument("--model", default="deepseek-chat")
-    p.add_argument("--timeout", type=float, default=180.0)
+    p.add_argument("--timeout", type=float, default=45.0)
     args = p.parse_args()
     key = os.environ.get("DEEPSEEK_API_KEY")
     if not key:
