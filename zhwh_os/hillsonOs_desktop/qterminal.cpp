@@ -185,6 +185,7 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_usbLogOffset = 0;
     m_ttyId = tty_create();
     m_execPid = -1;
+    m_agentChatMode = false;
     m_agentAskPending = false;
     m_agentToolCalls = 0;
     m_agentLastPoll = time_seconds();
@@ -314,7 +315,7 @@ void QTerminal::appendOutput(const char *s) {
 }
 
 void QTerminal::appendPrompt() {
-    appendOutput("\n> ");
+    appendOutput(m_agentChatMode ? "\nask> " : "\n> ");
 }
 
 static int setConnectLogCapture(int enabled) {
@@ -361,7 +362,18 @@ void QTerminal::executeCommand(const char *cmd) {
     /* Commit the separately drawn editable line to output history. */
     appendOutput(cmd);
     appendOutput("\n");
-    runBuiltin(cmd);
+    if (m_agentChatMode) {
+        const char *p = cmd;
+        while (*p == ' ') ++p;
+        if (term_equal(p, "exit")) {
+            m_agentChatMode = false;
+            appendOutput("[ai agent] Conversation mode ended.\n");
+        } else if (*p) {
+            runAgentAsk(p);
+        }
+    } else {
+        runBuiltin(cmd);
+    }
     m_cmdLen = 0; m_cmdCursor = 0; m_cmdBuf[0] = 0;
     appendPrompt();
 }
@@ -703,7 +715,12 @@ void QTerminal::runBuiltin(const char *cmd) {
         } else if (arg[0]=='a' && arg[1]=='s' && arg[2]=='k' && arg[3]==' ') {
             const char *prompt=arg+4; while(*prompt==' ') ++prompt;
             if (!*prompt) appendOutput("Usage: ai agent ask <question>\n");
-            else runAgentAsk(prompt);
+            else if (!g_agentGatewayIP[0])
+                appendOutput("Agent bridge not set. Use: ai agent server <IPv4>\n");
+            else {
+                m_agentChatMode = true;
+                runAgentAsk(prompt);
+            }
         } else {
             appendOutput("Usage: ai agent server <bridge IPv4> | ai agent ask <question>\n");
         }

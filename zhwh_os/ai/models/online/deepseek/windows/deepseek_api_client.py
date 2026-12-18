@@ -60,34 +60,51 @@ def main():
     udp.bind((args.listen, args.port))
     print(f"DeepSeek bridge listening on {args.listen}:{args.port}", flush=True)
     while True:
-        packet, peer = udp.recvfrom(512)
-        if len(packet) < 9 or packet[:4] != MAGIC:
-            continue
         try:
+            packet, peer = udp.recvfrom(512)
+            request_id = (int.from_bytes(packet[4:8], "big")
+                          if len(packet) >= 8 else -1)
+            print(
+                f"UDP received from {peer[0]}:{peer[1]} "
+                f"bytes={len(packet)} request_id={request_id}",
+                flush=True,
+            )
+            if len(packet) < 9 or packet[:4] != MAGIC:
+                print(
+                    f"UDP ignored from {peer[0]}:{peer[1]}: "
+                    "invalid HAI1 packet",
+                    flush=True,
+                )
+                continue
             prompt = packet[8:].decode("utf-8")
-            answer = ask(args.api_url, args.model, key, prompt, args.timeout)
+            try:
+                answer = ask(args.api_url, args.model, key, prompt,
+                             args.timeout)
+            except Exception as exc:
+                answer = "[deepseek bridge] request failed: " + str(exc)
+            payload = answer.encode("utf-8")[:1392]
+            reply_packet = packet[:8] + payload
+            sent = udp.sendto(reply_packet, peer)
+            print(
+                f"{peer[0]}:{peer[1]} request_id={request_id} "
+                f"prompt={len(packet)-8} reply={len(payload)} sent={sent} "
+                f"target={peer[0]}:{peer[1]}",
+                flush=True,
+            )
+            # Print the exact UTF-8 text returned by DeepSeek.  This is
+            # intentionally after sendto(): the bridge log now proves both
+            # that the API produced content and that the response datagram
+            # was handed to Windows' UDP stack.
+            try:
+                print(f"DeepSeek reply content: {answer}", flush=True)
+            except UnicodeEncodeError:
+                escaped = answer.encode(
+                    "utf-8", "backslashreplace").decode("ascii")
+                print(f"DeepSeek reply content: {escaped}", flush=True)
         except Exception as exc:
-            answer = "[deepseek bridge] request failed: " + str(exc)
-        payload = answer.encode("utf-8")[:1392]
-        reply_packet = packet[:8] + payload
-        sent = udp.sendto(reply_packet, peer)
-        request_id = int.from_bytes(packet[4:8], "big")
-        print(
-            f"{peer[0]}:{peer[1]} request_id={request_id} "
-            f"prompt={len(packet)-8} reply={len(payload)} sent={sent} "
-            f"target={peer[0]}:{peer[1]}",
-            flush=True,
-        )
-        # Print the exact UTF-8 text returned by DeepSeek.  This is
-        # intentionally after sendto(): the bridge log now proves both that
-        # the API produced content and that the response datagram was handed
-        # to Windows' UDP stack.  repr() keeps control characters visible
-        # without corrupting the PowerShell console when a model emits them.
-        try:
-            print(f"DeepSeek reply content: {answer}", flush=True)
-        except UnicodeEncodeError:
-            print(f"DeepSeek reply content: {answer.encode('utf-8', 'backslashreplace').decode('ascii')}",
-                  flush=True)
+            # A malformed datagram, console encoding problem or sendto error
+            # must not terminate the long-running bridge receive loop.
+            print(f"Bridge packet error: {exc}", flush=True)
 
 if __name__ == "__main__":
     main()

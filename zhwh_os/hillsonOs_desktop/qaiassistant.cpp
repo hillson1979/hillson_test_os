@@ -647,7 +647,10 @@ void QIAssistant::executeCommand()
         if (!*prompt) appendLine("[Usage] ai agent ask <question>");
         else if (!g_aiGatewayIP[0])
             appendLine("[API] Set DeepSeek bridge first: ai agent server <bridge IPv4>");
-        else askGranite(prompt);
+        else {
+            m_chatMode = true;
+            askGranite(prompt);
+        }
     } else if (ai_starts_with(cmd, "ask ")) {
         if (!g_aiGatewayIP[0]) {
             appendLine("[API] Set bridge first: ai agent server <bridge IPv4>");

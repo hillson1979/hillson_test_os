@@ -29,6 +29,25 @@ static void deepseek_close_socket(void)
     g_socket_fd = -1;
 }
 
+/* Keep one UDP endpoint for the lifetime of the desktop process.  Closing and
+ * recreating the socket after every reply is unnecessary for UDP and used to
+ * make the second request depend on a fresh close/create/bind cycle.  The
+ * fixed source port also lets the Windows bridge and packet captures identify
+ * one stable HillsonOS client. */
+static int deepseek_ensure_socket(void)
+{
+    if (g_socket_fd >= 0)
+        return 0;
+    g_socket_fd = net_socket();
+    if (g_socket_fd < 0)
+        return -1;
+    if (net_socket_bind(g_socket_fd, 45001) < 0) {
+        deepseek_close_socket();
+        return -1;
+    }
+    return 0;
+}
+
 int deepseek_api_begin(const char *bridge_ip, int bridge_port,
                        uint32_t request_id, const char *prompt)
 {
@@ -42,7 +61,6 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
         DEEPSEEK_TIMEOUT_SECONDS)
         return -7;
     g_request_active = 0;
-    deepseek_close_socket();
     while (prompt[prompt_len] &&
            prompt_len < (int)sizeof(packet) - DEEPSEEK_HEADER_SIZE - 1)
         ++prompt_len;
@@ -57,14 +75,13 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
 
     if (net_set_device("wlan1") < 0)
         return -3;
-    g_socket_fd = net_socket();
-    if (g_socket_fd < 0 || net_socket_bind(g_socket_fd, 45001) < 0) {
-        deepseek_close_socket();
+    if (deepseek_ensure_socket() < 0)
         return -3;
-    }
     if (net_socket_sendto(g_socket_fd, bridge_ip, bridge_port, packet,
                           DEEPSEEK_HEADER_SIZE + prompt_len) < 0) {
-        deepseek_close_socket();
+        /* Keep the bound UDP endpoint even when one transmission fails.
+         * A transient device/ARP error is not a socket-lifetime event, and
+         * closing here reintroduced the second-request create/bind cycle. */
         return -4;
     }
 
@@ -107,14 +124,12 @@ int deepseek_api_poll(char *answer, int answer_capacity)
         memcpy(answer, reply + DEEPSEEK_HEADER_SIZE, payload);
         answer[payload] = 0;
         g_request_active = 0;
-        deepseek_close_socket();
         return payload;
     }
 
     if ((uint32_t)(time_seconds() - g_request_start) >=
         DEEPSEEK_TIMEOUT_SECONDS) {
         g_request_active = 0;
-        deepseek_close_socket();
         answer[0] = 0;
         return -5;
     }
