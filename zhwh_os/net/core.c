@@ -9,6 +9,7 @@
 #include "../include/string.h"
 #include "../include/kmalloc.h"
 #include <kernel/aic8800dc_wifi.h>
+#include <kernel/task.h>
 #include <kernel/usb.h>
 
 extern void vga_setcolor(uint8_t fg, uint8_t bg);
@@ -21,6 +22,10 @@ static int num_devices = 0;
 
 // ARP缓存表
 static arp_entry_t arp_table[ARP_TABLE_SIZE];  // 🔥 改为全局可见，方便 dump_rx 访问
+/* Expire neighbour mappings so a peer or access point can change its MAC
+ * without making later UDP sends silently target an obsolete address. */
+static uint32_t arp_updated_at[ARP_TABLE_SIZE];
+#define ARP_CACHE_TTL_TICKS (30u * PIT_FREQUENCY)
 
 // 网络统计
 net_stats_t net_stats;
@@ -62,6 +67,7 @@ void net_init(void) {
 
     // 清零ARP表
     memset(arp_table, 0, sizeof(arp_table));
+    memset(arp_updated_at, 0, sizeof(arp_updated_at));
 
     // 清零统计信息
     memset(&net_stats, 0, sizeof(net_stats));
@@ -73,6 +79,7 @@ void net_init(void) {
     arp_table[0].ip = target_ip;
     memcpy(arp_table[0].mac, target_mac, 6);
     arp_table[0].valid = 1;
+    arp_updated_at[0] = ticks;
 
     printf("[net] Pre-populated ARP cache:\n");
     printf("[net]   %d.%d.%d.%d -> %02x:%02x:%02x:%02x:%02x:%02x\n",
@@ -494,16 +501,21 @@ int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
         printf("[net] ARP cache miss, sending request for %d.%d.%d.%d\n",
                (net_dst >> 24) & 0xFF, (net_dst >> 16) & 0xFF,
                (net_dst >> 8) & 0xFF, net_dst & 0xFF);
-        arp_send_request(dev, net_dst);
 
         // 🔥 等待 ARP reply（中断驱动）
-        printf("[net] Waiting for ARP reply (interrupt-driven)...\n");
+        printf("[net] Waiting up to 1 second for a fresh ARP reply...\n");
 
         for (int retry = 0; retry < 5; retry++) {
+            uint32_t wait_start;
+
+            /* Repeat a bounded broadcast to recover a neighbour after a
+             * long idle interval or an access-point state change. */
+            arp_send_request(dev, net_dst);
+            wait_start = ticks;
             // 等待一段时间（约 100ms）
-            for (volatile int i = 0; i < 10000000; i++) {
-                asm volatile("nop");
-                if (!(i % 100000) && !strcmp(dev->name, "wlan1")) {
+            while ((uint32_t)(ticks - wait_start) <
+                   (PIT_FREQUENCY / 5u)) {
+                if (!strcmp(dev->name, "wlan1")) {
                     usb_poll_interrupts();
                     aic8800dc_wifi_poll();
                 }
@@ -1127,6 +1139,14 @@ uint8_t *arp_cache_lookup(uint32_t ip) {
                    arp_table[i].ip & 0xFF);
         }
         if (arp_table[i].valid && arp_table[i].ip == ip) {
+            if ((uint32_t)(ticks - arp_updated_at[i]) >=
+                ARP_CACHE_TTL_TICKS) {
+                printf("[arp] cache entry expired after %u ticks\n",
+                       (uint32_t)(ticks - arp_updated_at[i]));
+                arp_table[i].valid = 0;
+                arp_updated_at[i] = 0;
+                continue;
+            }
             printf("[arp] cache HIT!\n");
             return arp_table[i].mac;
         }
@@ -1237,6 +1257,8 @@ void arp_handle(net_device_t *dev, uint8_t *data, uint32_t len) {
  * @brief 更新ARP缓存
  */
 static void arp_cache_update(uint32_t ip_addr, uint8_t *mac_addr) {
+    int replacement = -1;
+    uint32_t oldest_age = 0;
     // 🔍 调试：打印存入的 IP（主机字节序）
     printf("[arp] cache insert ip=%08x (%d.%d.%d.%d) -> %02x:%02x:%02x:%02x:%02x:%02x\n",
            ip_addr,
@@ -1251,10 +1273,24 @@ static void arp_cache_update(uint32_t ip_addr, uint8_t *mac_addr) {
             arp_table[i].ip = ip_addr;
             memcpy(arp_table[i].mac, mac_addr, 6);
             arp_table[i].valid = 1;
+            arp_updated_at[i] = ticks;
             return;
         }
+        {
+            uint32_t age = (uint32_t)(ticks - arp_updated_at[i]);
+            if (replacement < 0 || age > oldest_age) {
+                replacement = i;
+                oldest_age = age;
+            }
+        }
     }
-    printf("[arp] cache full!\n");
+    if (replacement >= 0) {
+        printf("[arp] cache full; replacing oldest entry %d\n", replacement);
+        arp_table[replacement].ip = ip_addr;
+        memcpy(arp_table[replacement].mac, mac_addr, 6);
+        arp_table[replacement].valid = 1;
+        arp_updated_at[replacement] = ticks;
+    }
 }
 
 /**
