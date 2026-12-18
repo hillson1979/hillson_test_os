@@ -12,6 +12,8 @@ static enum aic8800dc_state aic8800dc_state = AIC8800DC_ABSENT;
 static int aic8800dc_boot_complete;
 static struct usb_transfer_t aic8800dc_data_rx_transfer;
 static int aic8800dc_data_rx_armed;
+static struct usb_transfer_t aic8800dc_data_tx_transfer;
+static int aic8800dc_data_tx_armed;
 
 static const struct aic8800dc_firmware_part aic8800dc_fw_parts[] = {
     { "fmacfw_patch_8800dc.bin",          AIC8800DC_ROM_FMAC_PATCH_ADDR },
@@ -828,6 +830,47 @@ int aic8800dc_usb_data_write(const void *buffer, uint32_t length)
                                    (void *)buffer, length, 0);
 }
 
+/* Submit one runtime data frame without entering usb_wait_transfer().  The
+ * caller owns the source buffer until aic8800dc_usb_data_write_poll() reports
+ * completion.  This API is deliberately separate from data_write(): firmware
+ * boot and WPA control exchanges still require synchronous ordering. */
+int aic8800dc_usb_data_write_start(const void *buffer, uint32_t length)
+{
+    int ret;
+
+    if (!aic8800dc_wifi_ready() || !aic8800dc_iface || !buffer || !length)
+        return -ENODEV;
+    if (aic8800dc_data_tx_armed)
+        return -EAGAIN;
+    usb_setup_transfer(aic8800dc_usb, aic8800dc_iface->endpoint_out,
+                       &aic8800dc_data_tx_transfer, USB_TRANSFER_BULK);
+    ret = usb_out_transaction(&aic8800dc_data_tx_transfer, 0,
+                              (void *)buffer, length);
+    if (ret < 0) {
+        usb_delete_transfer(&aic8800dc_data_tx_transfer);
+        return ret;
+    }
+    usb_schedule_transfer(&aic8800dc_data_tx_transfer);
+    aic8800dc_data_tx_armed = 1;
+    return 0;
+}
+
+/* Non-blocking completion check: 0 means pending, 1 means completed, and a
+ * negative value means the controller completed the transfer with an error. */
+int aic8800dc_usb_data_write_poll(void)
+{
+    int result;
+
+    if (!aic8800dc_data_tx_armed)
+        return 1;
+    if (!usb_poll_transfer(&aic8800dc_data_tx_transfer))
+        return 0;
+    result = aic8800dc_data_tx_transfer.success ? 1 : -EIO;
+    usb_delete_transfer(&aic8800dc_data_tx_transfer);
+    aic8800dc_data_tx_armed = 0;
+    return result;
+}
+
 void aic8800dc_usb_remove(struct usb_dev_t *usb)
 {
     if (aic8800dc_usb != usb)
@@ -836,6 +879,9 @@ void aic8800dc_usb_remove(struct usb_dev_t *usb)
     if (aic8800dc_data_rx_armed &&
         aic8800dc_usb_data_read_stop() < 0)
         usb_printk("aic8800dc: RX transfer did not stop cleanly on removal\n");
+    /* A removed device owns no usable TX completion.  Do not synchronously
+     * wait here: removal must remain recoverable even after a dead endpoint. */
+    aic8800dc_data_tx_armed = 0;
     aic8800dc_usb = 0;
     aic8800dc_iface = 0;
     aic8800dc_state = AIC8800DC_ABSENT;

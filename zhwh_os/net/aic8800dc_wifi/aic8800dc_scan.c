@@ -116,9 +116,20 @@ static uint8_t aic8800dc_ap_sta = 0xffu;
 static int aic8800dc_link_state = 2;
 static net_device_t aic8800dc_netdev;
 static int aic8800dc_netdev_registered;
-static uint8_t aic8800dc_net_tx[32u + ETH_MAX_FRAME + 3u];
 static uint8_t aic8800dc_net_rx[16384];
 static uint8_t aic8800dc_eth_rx[ETH_MAX_FRAME];
+#define AIC8800DC_TX_QUEUE_SIZE 8u
+#define AIC8800DC_TX_FRAME_MAX (32u + ETH_MAX_FRAME + 3u)
+struct aic8800dc_tx_item {
+    uint16_t length;
+    uint8_t data[AIC8800DC_TX_FRAME_MAX];
+};
+static struct aic8800dc_tx_item
+    aic8800dc_tx_queue[AIC8800DC_TX_QUEUE_SIZE];
+static uint32_t aic8800dc_tx_head;
+static uint32_t aic8800dc_tx_count;
+static int aic8800dc_tx_active;
+static int aic8800dc_tx_last_error;
 static int aic8800dc_rx_busy;
 static int aic8800dc_rx_started;
 static uint32_t aic8800dc_rx_completions;
@@ -128,6 +139,42 @@ static uint8_t aic8800dc_dhcp_reply[600];
 
 static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
                               uint32_t length);
+
+/* Perform at most one completion check and one submission.  There is no wait
+ * loop here: this routine is safe from the desktop's periodic receive step. */
+static void aic8800dc_tx_poll(void)
+{
+    int ret;
+
+    if (aic8800dc_tx_active) {
+        ret = aic8800dc_usb_data_write_poll();
+        if (ret == 0)
+            return;
+        aic8800dc_tx_active = 0;
+        if (ret < 0)
+            aic8800dc_tx_last_error = ret;
+        if (aic8800dc_tx_count) {
+            aic8800dc_tx_head = (aic8800dc_tx_head + 1u) %
+                                AIC8800DC_TX_QUEUE_SIZE;
+            --aic8800dc_tx_count;
+        }
+    }
+    if (!aic8800dc_tx_count)
+        return;
+    ret = aic8800dc_usb_data_write_start(
+        aic8800dc_tx_queue[aic8800dc_tx_head].data,
+        aic8800dc_tx_queue[aic8800dc_tx_head].length);
+    if (ret == 0) {
+        aic8800dc_tx_active = 1;
+    } else if (ret != -EAGAIN) {
+        /* A submission failure cannot leave the queue permanently wedged.
+         * Drop only this frame; a later poll can submit the following one. */
+        aic8800dc_tx_last_error = ret;
+        aic8800dc_tx_head = (aic8800dc_tx_head + 1u) %
+                            AIC8800DC_TX_QUEUE_SIZE;
+        --aic8800dc_tx_count;
+    }
+}
 
 static void aic8800dc_put_be32(uint8_t *p, uint32_t v)
 {
@@ -303,8 +350,8 @@ static int aic8800dc_dhcp_configure(void)
 static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
                               uint32_t length)
 {
-    uint32_t transfer_len, payload_len;
-    int ret;
+    uint32_t transfer_len, payload_len, tail;
+    struct aic8800dc_tx_item *item;
 
     if (dev != &aic8800dc_netdev || !data ||
         length < ETH_HDR_LEN || length > ETH_MAX_FRAME)
@@ -312,29 +359,40 @@ static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
     if (aic8800dc_link_state != 8)
         return -ENODEV;
 
+    /* Reclaim a completed slot before testing queue capacity. */
+    aic8800dc_tx_poll();
+    if (aic8800dc_tx_count >= AIC8800DC_TX_QUEUE_SIZE)
+        return -EAGAIN;
+
     /* Full-MAC hostdesc carries DA/SA/EtherType separately, as upstream
      * rwnx_start_xmit() does after skb_pull(ETH_HLEN). */
     payload_len = length - ETH_HDR_LEN;
     transfer_len = (32u + payload_len + 3u) & ~3u;
-    memset(aic8800dc_net_tx, 0, transfer_len);
-    aic8800dc_net_tx[0] = (uint8_t)transfer_len;
-    aic8800dc_net_tx[1] = (uint8_t)(transfer_len >> 8);
-    aic8800dc_net_tx[2] = 1u;
-    aic8800dc_net_tx[4] = (uint8_t)payload_len;
-    aic8800dc_net_tx[5] = (uint8_t)(payload_len >> 8);
-    memcpy(aic8800dc_net_tx + 12u, data, 6u);
-    memcpy(aic8800dc_net_tx + 18u, data + 6u, 6u);
-    aic8800dc_net_tx[24] = data[12];
-    aic8800dc_net_tx[25] = data[13];
-    aic8800dc_net_tx[26] = 1u;
-    aic8800dc_net_tx[27] = 0xffu;
-    aic8800dc_net_tx[28] = aic8800dc_sta_vif;
-    aic8800dc_net_tx[29] = aic8800dc_ap_sta;
-    memcpy(aic8800dc_net_tx + 32u, data + ETH_HDR_LEN, payload_len);
-    ret = aic8800dc_usb_data_write(aic8800dc_net_tx, transfer_len);
-    if (ret == (int)transfer_len)
-        return (int)length;
-    return ret < 0 ? ret : -EIO;
+    tail = (aic8800dc_tx_head + aic8800dc_tx_count) %
+           AIC8800DC_TX_QUEUE_SIZE;
+    item = &aic8800dc_tx_queue[tail];
+    memset(item->data, 0, transfer_len);
+    item->data[0] = (uint8_t)transfer_len;
+    item->data[1] = (uint8_t)(transfer_len >> 8);
+    item->data[2] = 1u;
+    item->data[4] = (uint8_t)payload_len;
+    item->data[5] = (uint8_t)(payload_len >> 8);
+    memcpy(item->data + 12u, data, 6u);
+    memcpy(item->data + 18u, data + 6u, 6u);
+    item->data[24] = data[12];
+    item->data[25] = data[13];
+    item->data[26] = 1u;
+    item->data[27] = 0xffu;
+    item->data[28] = aic8800dc_sta_vif;
+    item->data[29] = aic8800dc_ap_sta;
+    memcpy(item->data + 32u, data + ETH_HDR_LEN, payload_len);
+    item->length = (uint16_t)transfer_len;
+    ++aic8800dc_tx_count;
+    aic8800dc_tx_last_error = 0;
+    aic8800dc_tx_poll();
+    if (aic8800dc_tx_last_error && !aic8800dc_tx_active)
+        return aic8800dc_tx_last_error;
+    return (int)length;
 }
 
 static int aic8800dc_register_netdev(void)
@@ -410,6 +468,9 @@ void aic8800dc_wifi_poll(void)
     uint32_t off = 0, plen, step;
     int n, ret;
 
+    /* TX completion is independent of RX state and must always be serviced
+     * before an early return. */
+    aic8800dc_tx_poll();
     if (!aic8800dc_netdev_registered || aic8800dc_link_state != 8 ||
         aic8800dc_rx_busy)
         return;

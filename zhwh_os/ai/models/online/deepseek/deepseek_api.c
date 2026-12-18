@@ -16,6 +16,7 @@
 #define DEEPSEEK_MAGIC_3 '1'
 #define DEEPSEEK_HEADER_SIZE 8
 #define DEEPSEEK_TIMEOUT_SECONDS 60u
+#define DEEPSEEK_SEND_RETRY_SECONDS 1u
 #define DEEPSEEK_RETRY_SECONDS 5u
 #define DEEPSEEK_RX_DRAIN_LIMIT 16
 
@@ -30,6 +31,7 @@ static int g_request_packet_len;
 static char g_bridge_ip[32];
 static int g_bridge_port;
 static uint32_t g_last_send;
+static int g_send_attempted;
 
 int deepseek_api_last_stage(void) { return g_last_stage; }
 int deepseek_api_last_transport_result(void) { return g_last_transport_result; }
@@ -98,28 +100,15 @@ int deepseek_api_begin(const char *bridge_ip, int bridge_port,
     g_bridge_ip[i] = 0;
     g_bridge_port = bridge_port;
 
-    g_last_stage = 1; /* selecting network device */
-    if (net_set_device("wlan1") < 0)
-        return -3;
-    g_last_stage = 2; /* creating/binding persistent UDP socket */
-    if (deepseek_ensure_socket() < 0)
-        return -3;
-    g_last_stage = 3; /* transmitting HAI1 request */
-    g_last_transport_result = net_socket_sendto(
-        g_socket_fd, g_bridge_ip, g_bridge_port, g_request_packet,
-        g_request_packet_len);
-    if (g_last_transport_result < 0) {
-        /* Keep the bound UDP endpoint even when one transmission fails.
-         * A transient device/ARP error is not a socket-lifetime event, and
-         * closing here reintroduced the second-request create/bind cycle. */
-        return -4;
-    }
-
     g_request_id = request_id;
     g_request_start = time_seconds();
-    g_last_send = g_request_start;
+    g_last_send = 0;
+    g_send_attempted = 0;
     g_request_active = 1;
-    g_last_stage = 4; /* transmitted, waiting for matching reply */
+    /* The Enter-key handler only records the request.  Network selection,
+     * socket setup, ARP and transmission are advanced by poll() after the
+     * desktop has regained control. */
+    g_last_stage = 1; /* queued; network device not selected yet */
     return 0;
 }
 
@@ -138,10 +127,43 @@ int deepseek_api_poll(char *answer, int answer_capacity)
     if (!g_request_active)
         return -6;
 
-    /* The desktop can be the only runnable task, so the scheduler's idle USB
-     * hook is not guaranteed to run. Progress the AIC async RX transfer using
-     * its dedicated bounded syscall before checking the UDP slot. */
+    /* Every call does bounded work and returns to the desktop.  This syscall
+     * also advances asynchronous Wi-Fi TX and RX transfers. */
     (void)net_poll_rx_step();
+
+    now = time_seconds();
+    if ((uint32_t)(now - g_request_start) >= DEEPSEEK_TIMEOUT_SECONDS) {
+        g_request_active = 0;
+        answer[0] = 0;
+        return -5;
+    }
+
+    if (g_last_stage == 1) {
+        g_last_transport_result = net_set_device("wlan1");
+        if (g_last_transport_result < 0)
+            return 0;
+        g_last_stage = 2;
+    }
+    if (g_last_stage == 2) {
+        g_last_transport_result = deepseek_ensure_socket();
+        if (g_last_transport_result < 0)
+            return 0;
+        g_last_stage = 3;
+    }
+    if (g_last_stage == 3 &&
+        (!g_send_attempted ||
+         (uint32_t)(now - g_last_send) >= DEEPSEEK_SEND_RETRY_SECONDS)) {
+        g_last_transport_result = net_socket_sendto(
+            g_socket_fd, g_bridge_ip, g_bridge_port, g_request_packet,
+            g_request_packet_len);
+        g_last_send = now;
+        g_send_attempted = 1;
+        if (g_last_transport_result >= 0)
+            g_last_stage = 4;
+    }
+    if (g_last_stage != 4)
+        return 0;
+
     for (drain = 0; drain < DEEPSEEK_RX_DRAIN_LIMIT; ++drain) {
         received = net_socket_recvfrom(g_socket_fd, reply, sizeof(reply),
                                        &source);
@@ -166,12 +188,6 @@ int deepseek_api_poll(char *answer, int answer_capacity)
         }
     }
 
-    now = time_seconds();
-    if ((uint32_t)(now - g_request_start) >= DEEPSEEK_TIMEOUT_SECONDS) {
-        g_request_active = 0;
-        answer[0] = 0;
-        return -5;
-    }
     if ((uint32_t)(now - g_last_send) >= DEEPSEEK_RETRY_SECONDS) {
         /* UDP is intentionally connectionless.  Reuse the same socket and
          * request id so a lost Wi-Fi/USB transmission can recover without

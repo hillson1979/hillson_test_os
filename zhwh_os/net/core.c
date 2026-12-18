@@ -9,6 +9,7 @@
 #include "../include/string.h"
 #include "../include/kmalloc.h"
 #include <kernel/aic8800dc_wifi.h>
+#include <kernel/errno.h>
 #include <kernel/task.h>
 #include <kernel/usb.h>
 
@@ -501,6 +502,11 @@ int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
         printf("[net] ARP cache miss, sending request for %d.%d.%d.%d\n",
                (net_dst >> 24) & 0xFF, (net_dst >> 16) & 0xFF,
                (net_dst >> 8) & 0xFF, net_dst & 0xFF);
+
+        /* Resolve neighbours asynchronously.  ip_output() is reachable from
+         * desktop syscalls, so it must never poll USB or wait for ARP here. */
+        arp_send_request(dev, net_dst);
+        return -EAGAIN;
 
         // 🔥 等待 ARP reply（中断驱动）
         printf("[net] Waiting up to 1 second for a fresh ARP reply...\n");

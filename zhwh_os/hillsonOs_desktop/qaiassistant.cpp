@@ -488,13 +488,9 @@ void QIAssistant::askGranite(const char *prompt)
     m_remotePending = true;
     m_remoteToolCalls = 0;
     m_remoteLastPoll = time_seconds();
-    append("[ai agent] UDP sent: request_id=");
+    append("[ai agent] Request queued: request_id=");
     appendNumber(g_aiRequestId);
-    append(" socket=");
-    appendNumber((uint32_t)deepseek_api_socket_fd());
-    append(" bytes=");
-    appendNumber((uint32_t)deepseek_api_last_transport_result());
-    appendLine(" source=45001; waiting up to 60 seconds.");
+    appendLine("; network send is asynchronous; waiting up to 60 seconds.");
 }
 
 void QIAssistant::executeCommand()

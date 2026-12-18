@@ -147,6 +147,10 @@ int aic8800dc_usb_data_read_start(void *buffer, uint32_t length);
 int aic8800dc_usb_data_read_poll(void);
 int aic8800dc_usb_data_read_stop(void);
 int aic8800dc_usb_data_write(const void *buffer, uint32_t length);
+/* Runtime network TX uses a persistent, asynchronously-polled transfer so a
+ * userspace send syscall never waits inside xHCI with the desktop suspended. */
+int aic8800dc_usb_data_write_start(const void *buffer, uint32_t length);
+int aic8800dc_usb_data_write_poll(void);
 int aic8800dc_wifi_status(void);
 /* True once the firmware boot sequence and post-boot handshake are done. */
 int aic8800dc_wifi_ready(void);

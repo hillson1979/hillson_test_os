@@ -118,7 +118,7 @@ void QTerminal::runAgentAsk(const char *prompt) {
     m_agentAskPending = true;
     m_agentToolCalls = 0;
     m_agentLastPoll = time_seconds();
-    appendOutput("[ai agent] UDP sent from port 45001; waiting up to 60 seconds.\n");
+    appendOutput("[ai agent] Request queued; network send is asynchronous; waiting up to 60 seconds.\n");
 }
 
 // PS/2 Set1 scancode â†?ASCII (US QWERTY, no shift handling here â€?shift passed in)
