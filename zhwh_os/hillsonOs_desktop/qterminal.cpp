@@ -211,12 +211,23 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_agentAskPending = false;
     m_agentToolCalls = 0;
     m_agentLastPoll = time_seconds();
+    m_udpServerSocket = -1;
+    m_udpServerPort = 0;
+    m_udpServerPackets = 0;
+    m_udpServerBytes = 0;
+    m_arpInterface[0] = 'a'; m_arpInterface[1] = 'u';
+    m_arpInterface[2] = 't'; m_arpInterface[3] = 'o';
+    m_arpInterface[4] = 0;
     for (int i = 0; i < 20; i++) m_history[i][0] = 0;
     appendOutput("HillsonOS Terminal v1.0\nType 'help' for commands.\n");
     appendPrompt();
 }
 
-QTerminal::~QTerminal() { delete[] m_buf; }
+QTerminal::~QTerminal() {
+    if (m_udpServerSocket >= 0)
+        net_socket_close(m_udpServerSocket);
+    delete[] m_buf;
+}
 
 bool QTerminal::drainTtyOutput() {
     if (m_ttyId < 0) return false;
@@ -235,6 +246,13 @@ bool QTerminal::drainTtyOutput() {
 
 bool QTerminal::periodic() {
     bool output_changed = false;
+
+    if (m_udpServerSocket >= 0) {
+        /* The Wi-Fi driver needs bounded cooperative RX progress.  This
+         * syscall performs one small step and never waits for a packet. */
+        net_poll_rx_step();
+        output_changed = pollUdpServer() || output_changed;
+    }
 
     if (m_agentAskPending) {
         uint32_t now = time_seconds();
@@ -305,6 +323,59 @@ bool QTerminal::periodic() {
         return true;
     }
     return output_changed;
+}
+
+bool QTerminal::pollUdpServer() {
+    bool changed = false;
+    char data[1401];
+
+    /* The kernel queue contains at most four datagrams.  Capping the work per
+     * GUI iteration prevents a busy sender from starving keyboard/mouse. */
+    for (int pass = 0; pass < 4; ++pass) {
+        struct net_sockaddr source;
+        int n = net_socket_recvfrom(m_udpServerSocket, data, 1400, &source);
+        if (n == -1) break;              /* non-blocking: queue is empty */
+        if (n < 0) {
+            appendOutput("[udp server] receive error; server stopped.\n");
+            net_socket_close(m_udpServerSocket);
+            m_udpServerSocket = -1;
+            m_udpServerPort = 0;
+            return true;
+        }
+
+        ++m_udpServerPackets;
+        m_udpServerBytes += (uint32_t)n;
+        changed = true;
+
+        char number[16], ip[16];
+        int pos = 0;
+        for (int octet = 3; octet >= 0; --octet) {
+            char part[4];
+            decstr((int)((source.addr >> (octet * 8)) & 255u), part);
+            for (int i = 0; part[i]; ++i) ip[pos++] = part[i];
+            if (octet) ip[pos++] = '.';
+        }
+        ip[pos] = 0;
+        appendOutput("[udp server] from "); appendOutput(ip);
+        appendOutput(":"); decstr((int)source.port, number); appendOutput(number);
+        appendOutput(" bytes="); decstr(n, number); appendOutput(number);
+        appendOutput(" data=\"");
+        int preview = n < 96 ? n : 96;
+        char printable[97];
+        for (int i = 0; i < preview; ++i) {
+            unsigned char c = (unsigned char)data[i];
+            printable[i] = (c >= 32 && c <= 126) ? (char)c : '.';
+        }
+        printable[preview] = 0;
+        appendOutput(printable);
+        appendOutput(n > preview ? "...\"\n" : "\"\n");
+
+        /* Echo the datagram so a Windows client can verify both directions. */
+        int sent = net_socket_sendto(m_udpServerSocket, ip, source.port, data, n);
+        if (sent < 0)
+            appendOutput("[udp server] echo send failed (ARP/network not ready).\n");
+    }
+    return changed;
 }
 
 void QTerminal::cancelExec() {
@@ -455,11 +526,17 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  usb status    - show asynchronous USB state\n");
         appendOutput("  ifconfig | net.if - show network interfaces\n");
         appendOutput("  net.up        - bring interface up\n");
-        appendOutput("  net.arp       - ARP table\n");
+        appendOutput("  arp | arp -a  - show ARP table\n");
+        appendOutput("  arp <IPv4>    - resolve an IPv4 address\n");
+        appendOutput("  arp -d [IPv4] - clear all or one ARP entry\n");
+        appendOutput("  arp -i <dev>  - select ARP interface (default: auto)\n");
+        appendOutput("  net.arp       - compatibility alias for arp -a\n");
         appendOutput("  net.regs      - dump NIC registers\n");
         appendOutput("  USB logs auto-send via UDP broadcast :9999 (netdebug)\n");
         appendOutput("  ping <ip>     - ping IP address\n");
         appendOutput("  udp_send <ip> <port> <message> - send UDP via wlan1 (max 1472 bytes)\n");
+        appendOutput("  udp server start <port> - start non-blocking UDP echo server\n");
+        appendOutput("  udp server status|stop  - inspect or stop UDP server\n");
         appendOutput("  net.use <device|auto> - select device for ping and net.send\n");
         appendOutput("  wifi scan | wifi status | wifi disconnect\n");
         appendOutput("  wifi connect <ssid> <password> (quote SSID with spaces)\n");
@@ -793,6 +870,23 @@ void QTerminal::runBuiltin(const char *cmd) {
         }
         return;
     }
+    if (cmd[0]=='a' && cmd[1]=='r' && cmd[2]=='p' &&
+        (cmd[3]==0 || cmd[3]==' ')) {
+        runArpCommand(cmd + 3);
+        return;
+    }
+    if (cmd[0]=='u' && cmd[1]=='d' && cmd[2]=='p' &&
+        (cmd[3]==0 || cmd[3]==' ')) {
+        const char *a = cmd + 3;
+        while (*a == ' ') ++a;
+        if (a[0]=='s' && a[1]=='e' && a[2]=='r' && a[3]=='v' &&
+            a[4]=='e' && a[5]=='r' && (a[6]==0 || a[6]==' ')) {
+            runUdpServerCommand(a + 6);
+            return;
+        }
+        appendOutput("Usage: udp server start <port> | status | stop\n");
+        return;
+    }
     if (cmd[0]=='u' && cmd[1]=='d' && cmd[2]=='p' && cmd[3]=='_' &&
         cmd[4]=='s' && cmd[5]=='e' && cmd[6]=='n' && cmd[7]=='d' &&
         (cmd[8]==0 || cmd[8]==' ')) {
@@ -876,7 +970,10 @@ void QTerminal::runBuiltin(const char *cmd) {
             return;
         }
         if (cmd[4]=='u' && cmd[5]=='p') { appendOutput("Bringing interface up...\n"); net_ifup("eth0"); return; }
-        if (cmd[4]=='a' && cmd[5]=='r' && cmd[6]=='p') { appendOutput("ARP table:\n"); net_arp("eth0", 0); return; }
+        if (cmd[4]=='a' && cmd[5]=='r' && cmd[6]=='p' && cmd[7]==0) {
+            runArpCommand("");
+            return;
+        }
         if (cmd[4]=='r' && cmd[5]=='e' && cmd[6]=='g') { appendOutput("NIC registers:\n"); net_dump_regs("eth0"); return; }
         if (cmd[4]=='s' && cmd[5]=='e' && cmd[6]=='n' && cmd[7]=='d') {
             /* net.send <ip> <port> <message> */
@@ -1318,6 +1415,171 @@ bool QTerminal::insertUtf8(const char *text) {
     m_cmdLen += bytes;
     m_histIdx = -1;
     return true;
+}
+
+void QTerminal::runArpCommand(const char *args) {
+    while (*args == ' ') ++args;
+
+    if (args[0]=='-' && args[1]=='i' && args[2]==' ') {
+        const char *name = args + 3;
+        int n = 0;
+        while (*name == ' ') ++name;
+        while (name[n] && name[n] != ' ' && n < 15) {
+            m_arpInterface[n] = name[n];
+            ++n;
+        }
+        m_arpInterface[n] = 0;
+        const char *tail = name + n;
+        while (*tail == ' ') ++tail;
+        if (!n || *tail) {
+            appendOutput("Usage: arp -i <interface|auto>\n");
+            return;
+        }
+        appendOutput("ARP interface: "); appendOutput(m_arpInterface);
+        appendOutput("\n");
+        return;
+    }
+
+    if (args[0]=='-' && args[1]=='d' &&
+        (args[2]==0 || args[2]==' ')) {
+        const char *ip_text = args + 2;
+        while (*ip_text == ' ') ++ip_text;
+        uint32_t ip = 0;
+        if (*ip_text && !term_parse_ipv4(ip_text, &ip)) {
+            appendOutput("Usage: arp -d [IPv4]\n");
+            return;
+        }
+        int removed = net_arp_control(m_arpInterface, NET_ARP_CLEAR, ip, 0, 0);
+        if (removed < 0) appendOutput("arp: clear failed\n");
+        else {
+            char number[16]; decstr(removed, number);
+            appendOutput("ARP entries removed: "); appendOutput(number);
+            appendOutput("\n");
+        }
+        return;
+    }
+
+    if (*args && !(args[0]=='-' && args[1]=='a' && args[2]==0)) {
+        uint32_t ip;
+        if (!term_parse_ipv4(args, &ip)) {
+            appendOutput("Usage: arp | arp -a | arp <IPv4> | arp -d [IPv4] | arp -i <interface>\n");
+            return;
+        }
+        int result = net_arp_control(m_arpInterface, NET_ARP_RESOLVE,
+                                     ip, 0, 0);
+        if (result == 1)
+            appendOutput("ARP entry is already cached. Use `arp -a` to view it.\n");
+        else if (result == 0)
+            appendOutput("ARP request sent asynchronously. Use `arp -a` to view the reply.\n");
+        else if (result == -2) {
+            appendOutput("arp: interface not found: ");
+            appendOutput(m_arpInterface); appendOutput("\n");
+        } else
+            appendOutput("arp: resolve failed\n");
+        return;
+    }
+
+    struct net_arp_info entries[8];
+    int count = net_arp_control(m_arpInterface, NET_ARP_SHOW, 0,
+                                entries, 8);
+    if (count < 0) {
+        appendOutput("arp: table query failed\n");
+        return;
+    }
+    appendOutput("Address          HWaddress           Age\n");
+    if (count == 0) {
+        appendOutput("(ARP cache is empty)\n");
+        return;
+    }
+    for (int i = 0; i < count; ++i) {
+        char line[80], number[16];
+        int p = 0;
+        for (int o = 3; o >= 0; --o) {
+            char part[4]; decstr((int)((entries[i].ip >> (o * 8)) & 255u), part);
+            for (int j = 0; part[j]; ++j) line[p++] = part[j];
+            if (o) line[p++] = '.';
+        }
+        while (p < 17) line[p++] = ' ';
+        for (int b = 0; b < 6; ++b) {
+            line[p++] = hex(entries[i].mac[b] >> 4);
+            line[p++] = hex(entries[i].mac[b]);
+            if (b != 5) line[p++] = ':';
+        }
+        line[p++] = ' '; line[p++] = ' ';
+        decstr((int)entries[i].age_seconds, number);
+        for (int j = 0; number[j]; ++j) line[p++] = number[j];
+        line[p++] = 's'; line[p++] = '\n'; line[p] = 0;
+        appendOutput(line);
+    }
+}
+
+void QTerminal::runUdpServerCommand(const char *args) {
+    while (*args == ' ') ++args;
+    if (term_equal(args, "status")) {
+        if (m_udpServerSocket < 0) {
+            appendOutput("UDP server: stopped\n");
+        } else {
+            char number[16];
+            appendOutput("UDP server: listening on 0.0.0.0:");
+            decstr(m_udpServerPort, number); appendOutput(number);
+            appendOutput(" packets="); decstr((int)m_udpServerPackets, number); appendOutput(number);
+            appendOutput(" bytes="); decstr((int)m_udpServerBytes, number); appendOutput(number);
+            appendOutput(" echo=on\n");
+        }
+        return;
+    }
+    if (term_equal(args, "stop")) {
+        if (m_udpServerSocket < 0) {
+            appendOutput("UDP server is not running.\n");
+        } else {
+            net_socket_close(m_udpServerSocket);
+            m_udpServerSocket = -1;
+            m_udpServerPort = 0;
+            appendOutput("UDP server stopped.\n");
+        }
+        return;
+    }
+
+    const char *port_text = args;
+    if (args[0]=='s' && args[1]=='t' && args[2]=='a' && args[3]=='r' &&
+        args[4]=='t' && args[5]==' ') {
+        port_text = args + 6;
+        while (*port_text == ' ') ++port_text;
+    }
+    int port = 0, digits = 0;
+    while (*port_text >= '0' && *port_text <= '9' && digits < 5) {
+        port = port * 10 + (*port_text++ - '0');
+        ++digits;
+    }
+    while (*port_text == ' ') ++port_text;
+    if (!digits || *port_text || port < 1 || port > 65535) {
+        appendOutput("Usage: udp server start <port 1..65535> | status | stop\n");
+        return;
+    }
+    if (m_udpServerSocket >= 0) {
+        appendOutput("UDP server is already running; stop it first.\n");
+        return;
+    }
+    int socket_fd = net_socket();
+    if (socket_fd < 0) {
+        appendOutput("UDP server start failed: no socket slots available.\n");
+        return;
+    }
+    int result = net_socket_bind(socket_fd, port);
+    if (result < 0) {
+        net_socket_close(socket_fd);
+        appendOutput(result == -2 ? "UDP server start failed: port is already in use.\n" :
+                                    "UDP server start failed: initialize/select a network interface first.\n");
+        return;
+    }
+    m_udpServerSocket = socket_fd;
+    m_udpServerPort = port;
+    m_udpServerPackets = 0;
+    m_udpServerBytes = 0;
+    char number[16]; decstr(port, number);
+    appendOutput("UDP echo server listening on 0.0.0.0:");
+    appendOutput(number);
+    appendOutput(" (non-blocking).\n");
 }
 
 bool QTerminal::keyPressQt(int qtKey, int uni, int modifiers) {

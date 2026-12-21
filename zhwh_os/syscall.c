@@ -1767,8 +1767,10 @@ void syscall_dispatch(struct trapframe *tf) {
             int capacity = (int)tf->edi;
             net_device_t *dev = NULL;
 
-            if (dev_name && *dev_name)
+            if (dev_name && *dev_name && strcmp(dev_name, "auto") != 0)
                 dev = net_device_get(dev_name);
+            else
+                dev = syscall_udp_device();
             if (operation == NET_ARP_SHOW) {
                 net_arp_info_t snapshot[ARP_TABLE_SIZE];
                 int limit = capacity;

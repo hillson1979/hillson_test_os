@@ -54,11 +54,18 @@ private:
     bool  m_agentAskPending;
     int   m_agentToolCalls;
     uint32_t m_agentLastPoll;
+    int   m_udpServerSocket;
+    int   m_udpServerPort;
+    uint32_t m_udpServerPackets;
+    uint32_t m_udpServerBytes;
+    char  m_arpInterface[16];
 
     void showUsbLogPage();
     bool drainTtyOutput();
     void runAgentAsk(const char *prompt);
     void runArpCommand(const char *args);
+    void runUdpServerCommand(const char *args);
+    bool pollUdpServer();
     bool insertUtf8(const char *text);
 };
 
