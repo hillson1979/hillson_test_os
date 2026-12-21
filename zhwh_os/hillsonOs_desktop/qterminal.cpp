@@ -87,6 +87,28 @@ static bool term_parse_ipv4(const char *text, uint32_t *result) {
     return true;
 }
 
+static bool term_parse_mac(const char *text, uint8_t mac[6]) {
+    int length = 0;
+    if (!text || !mac) return false;
+    while (text[length] && text[length] != ' ') ++length;
+    if (length != 17) return false;
+    for (int i = 0; i < 6; ++i) {
+        int hi, lo;
+        char a = text[i * 3], b = text[i * 3 + 1];
+        if (a >= '0' && a <= '9') hi = a - '0';
+        else if (a >= 'a' && a <= 'f') hi = a - 'a' + 10;
+        else if (a >= 'A' && a <= 'F') hi = a - 'A' + 10;
+        else return false;
+        if (b >= '0' && b <= '9') lo = b - '0';
+        else if (b >= 'a' && b <= 'f') lo = b - 'a' + 10;
+        else if (b >= 'A' && b <= 'F') lo = b - 'A' + 10;
+        else return false;
+        mac[i] = (uint8_t)((hi << 4) | lo);
+        if (i < 5 && text[i * 3 + 2] != ':') return false;
+    }
+    return true;
+}
+
 static bool term_agent_call(const char *text, char *name, int cap) {
     const char *marker = "[[CALL:";
     while (*text) {
@@ -1440,13 +1462,45 @@ void QTerminal::runArpCommand(const char *args) {
         return;
     }
 
+    if (args[0]=='-' && args[1]=='s' && args[2]==' ') {
+        const char *ip_text = args + 3;
+        uint32_t ip;
+        struct net_arp_info entry;
+        int n = 0;
+        while (*ip_text == ' ') ++ip_text;
+        while (ip_text[n] && ip_text[n] != ' ') ++n;
+        if (n == 0 || n >= 16) {
+            appendOutput("Usage: arp -s <IPv4> <MAC>\n");
+            return;
+        }
+        char ip_buf[16];
+        for (int i = 0; i < n; ++i) ip_buf[i] = ip_text[i];
+        ip_buf[n] = 0;
+        const char *mac_text = ip_text + n;
+        while (*mac_text == ' ') ++mac_text;
+        const char *mac_end = mac_text;
+        while (*mac_end && *mac_end != ' ') ++mac_end;
+        while (*mac_end == ' ') ++mac_end;
+        if (!term_parse_ipv4(ip_buf, &ip) ||
+            !term_parse_mac(mac_text, entry.mac) || *mac_end) {
+            appendOutput("Usage: arp -s <IPv4> <MAC> (example: arp -s 192.168.0.100 02:11:22:33:44:55)\n");
+            return;
+        }
+        int result = net_arp_control(m_arpInterface, NET_ARP_SET_STATIC,
+                                     ip, &entry, 1);
+        if (result == 0) appendOutput("Static ARP entry added. Use `arp -a` to view it.\n");
+        else if (result == -2) appendOutput("arp: ARP table is full\n");
+        else appendOutput("arp: failed to add static entry\n");
+        return;
+    }
+
     if (args[0]=='-' && args[1]=='d' &&
         (args[2]==0 || args[2]==' ')) {
         const char *ip_text = args + 2;
         while (*ip_text == ' ') ++ip_text;
         uint32_t ip = 0;
         if (*ip_text && !term_parse_ipv4(ip_text, &ip)) {
-            appendOutput("Usage: arp -d [IPv4]\n");
+            appendOutput("Usage: arp -d [IPv4] (removes dynamic and static entries)\n");
             return;
         }
         int removed = net_arp_control(m_arpInterface, NET_ARP_CLEAR, ip, 0, 0);
@@ -1462,7 +1516,7 @@ void QTerminal::runArpCommand(const char *args) {
     if (*args && !(args[0]=='-' && args[1]=='a' && args[2]==0)) {
         uint32_t ip;
         if (!term_parse_ipv4(args, &ip)) {
-            appendOutput("Usage: arp | arp -a | arp <IPv4> | arp -d [IPv4] | arp -i <interface>\n");
+            appendOutput("Usage: arp | arp -a | arp <IPv4> | arp -d [IPv4] | arp -s <IPv4> <MAC> | arp -i <interface>\n");
             return;
         }
         int result = net_arp_control(m_arpInterface, NET_ARP_RESOLVE,
@@ -1486,7 +1540,7 @@ void QTerminal::runArpCommand(const char *args) {
         appendOutput("arp: table query failed\n");
         return;
     }
-    appendOutput("Address          HWaddress           Age\n");
+    appendOutput("Address          HWaddress           Age Type\n");
     if (count == 0) {
         appendOutput("(ARP cache is empty)\n");
         return;
@@ -1509,6 +1563,9 @@ void QTerminal::runArpCommand(const char *args) {
         decstr((int)entries[i].age_seconds, number);
         for (int j = 0; number[j]; ++j) line[p++] = number[j];
         line[p++] = 's'; line[p++] = '\n'; line[p] = 0;
+        line[p - 1] = ' ';
+        line[p++] = entries[i].reserved ? 'S' : 'D';
+        line[p++] = '\n'; line[p] = 0;
         appendOutput(line);
     }
 }

@@ -82,6 +82,7 @@ typedef struct {
     uint32_t ip;      // 主机字节序 (host byte order)
     uint8_t  mac[6];
     int      valid;
+    int      is_static;
 } arp_entry_t;
 
 /* Stable userspace view of one neighbour-cache entry. */
@@ -96,6 +97,7 @@ typedef struct {
 #define NET_ARP_SHOW     0
 #define NET_ARP_RESOLVE  1
 #define NET_ARP_CLEAR    2
+#define NET_ARP_SET_STATIC 3
 
 // ==================== IP ====================
 
@@ -252,6 +254,7 @@ uint8_t *arp_cache_lookup(uint32_t ip);
 void arp_send_request(net_device_t *dev, uint32_t target_ip);
 int arp_cache_snapshot(net_arp_info_t *entries, int capacity);
 int arp_cache_clear(uint32_t ip, int clear_all);
+int arp_cache_set_static(uint32_t ip, const uint8_t *mac);
 int arp_resolve(net_device_t *dev, uint32_t ip);
 void arp_pending_poll(void);
 

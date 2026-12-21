@@ -91,21 +91,7 @@ void net_init(void) {
     // 清零统计信息
     memset(&net_stats, 0, sizeof(net_stats));
 
-    // 🔥 预绑定：192.168.0.145 -> D8:D0:90:15:E2:68
-    uint32_t target_ip = 0xC0A80091;  // 192.168.0.145 (主机字节序)
-    uint8_t target_mac[6] = {0xD8, 0xD0, 0x90, 0x15, 0xE2, 0x68};
-
-    arp_table[0].ip = target_ip;
-    memcpy(arp_table[0].mac, target_mac, 6);
-    arp_table[0].valid = 1;
-    arp_updated_at[0] = ticks;
-
-    printf("[net] Pre-populated ARP cache:\n");
-    printf("[net]   %d.%d.%d.%d -> %02x:%02x:%02x:%02x:%02x:%02x\n",
-           (target_ip >> 24) & 0xFF, (target_ip >> 16) & 0xFF,
-           (target_ip >> 8) & 0xFF, target_ip & 0xFF,
-           target_mac[0], target_mac[1], target_mac[2],
-           target_mac[3], target_mac[4], target_mac[5]);
+    /* No hard-coded neighbour is installed at boot. */
 
     printf("[net] Network stack initialized\n");
     printf("[net] Local IP: %d.%d.%d.%d\n",
@@ -1055,6 +1041,8 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
     }
 
     arp_hdr_t *arp = (arp_hdr_t *)data;
+    uint32_t interface_ip = (dev && dev->ip_addr) ? dev->ip_addr : local_ip;
+    const uint8_t *interface_mac = dev ? dev->mac_addr : local_mac;
 
     printf("[net] ARP: op=%d\n", ntohs(arp->arp_op));
     printf("[net]   Sender:    MAC=%02x:%02x:%02x:%02x:%02x:%02x, IP=%d.%d.%d.%d\n",
@@ -1080,14 +1068,14 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
         extern uint32_t local_ip;
         uint32_t tpa = ntohl(arp->arp_tpa);  // 🔥 转换为主机字节序
 
-        if (tpa == local_ip) {
+        if (tpa == interface_ip) {
             printf("[net] ARP request for our IP, sending reply\n");
             printf("[net]   Target IP in ARP: %d.%d.%d.%d\n",
                    (tpa >> 24) & 0xFF, (tpa >> 16) & 0xFF,
                    (tpa >> 8) & 0xFF, tpa & 0xFF);
             printf("[net]   Our local_ip: %d.%d.%d.%d\n",
-                   (local_ip >> 24) & 0xFF, (local_ip >> 16) & 0xFF,
-                   (local_ip >> 8) & 0xFF, local_ip & 0xFF);
+                   (interface_ip >> 24) & 0xFF, (interface_ip >> 16) & 0xFF,
+                   (interface_ip >> 8) & 0xFF, interface_ip & 0xFF);
 
             // 构造ARP应答
             arp_hdr_t arp_reply;
@@ -1099,8 +1087,8 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
 
             // 发送方MAC和IP（我们）- 使用全局 local_mac
             extern uint8_t local_mac[ETH_ALEN];
-            memcpy(arp_reply.arp_sha, local_mac, ETH_ALEN);
-            arp_reply.arp_spa = local_ip;
+            memcpy(arp_reply.arp_sha, interface_mac, ETH_ALEN);
+            arp_reply.arp_spa = htonl(interface_ip);
 
             // 目标MAC和IP（请求方）
             memcpy(arp_reply.arp_tha, arp->arp_sha, ETH_ALEN);
@@ -1116,14 +1104,19 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
             arp_cache_update(ntohl(arp->arp_spa), arp->arp_sha);
         } else {
             printf("[net] ARP request NOT for us (tpa=%08x, local_ip=%08x)\n",
-                   tpa, local_ip);
+                   tpa, interface_ip);
         }
     }
     // 处理ARP应答
     else if (ntohs(arp->arp_op) == ARPOP_REPLY) {
         printf("[net] ARP reply received\n");
         // 🔥 转换为主机字节序再存入缓存
-        arp_cache_update(ntohl(arp->arp_spa), arp->arp_sha);
+        uint32_t reply_target = ntohl(arp->arp_tpa);
+        if (reply_target == interface_ip)
+            arp_cache_update(ntohl(arp->arp_spa), arp->arp_sha);
+        else
+            printf("[net] ARP reply not for this interface (tpa=%08x local=%08x)\n",
+                   reply_target, interface_ip);
     }
     else {
         printf("[net] Unknown ARP operation: %d\n", ntohs(arp->arp_op));
@@ -1136,7 +1129,8 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
  * @brief 处理 ARP Request（别人问我"谁是某 IP"）
  */
 void arp_handle_request(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
-    extern uint32_t local_ip;
+    uint32_t interface_ip = (dev && dev->ip_addr) ? dev->ip_addr : local_ip;
+    const uint8_t *interface_mac = dev ? dev->mac_addr : local_mac;
 
     // 🔍 调试：打印完整的 ARP request 包内容
     uint32_t spa = ntohl(arp->arp_spa);
@@ -1146,21 +1140,21 @@ void arp_handle_request(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
            (spa >> 8) & 0xFF, spa & 0xFF,
            (tpa >> 24) & 0xFF, (tpa >> 16) & 0xFF,
            (tpa >> 8) & 0xFF, tpa & 0xFF,
-           (local_ip >> 24) & 0xFF, (local_ip >> 16) & 0xFF,
-           (local_ip >> 8) & 0xFF, local_ip & 0xFF);
+           (interface_ip >> 24) & 0xFF, (interface_ip >> 16) & 0xFF,
+           (interface_ip >> 8) & 0xFF, interface_ip & 0xFF);
 
     // 检查是否是给我们的
-    if (tpa != local_ip) {
+    if (tpa != interface_ip) {
         printf("[arp] request: not for us (tpa != local_ip)\n");
         return;
     }
 
     extern uint8_t local_mac[ETH_ALEN];
     printf("[arp] REPLY from %d.%d.%d.%d (%02x:%02x:%02x:%02x:%02x:%02x) to %d.%d.%d.%d\n",
-           (local_ip >> 24) & 0xFF, (local_ip >> 16) & 0xFF,
-           (local_ip >> 8) & 0xFF, local_ip & 0xFF,
-           local_mac[0], local_mac[1], local_mac[2],
-           local_mac[3], local_mac[4], local_mac[5],
+           (interface_ip >> 24) & 0xFF, (interface_ip >> 16) & 0xFF,
+           (interface_ip >> 8) & 0xFF, interface_ip & 0xFF,
+           interface_mac[0], interface_mac[1], interface_mac[2],
+           interface_mac[3], interface_mac[4], interface_mac[5],
            (spa >> 24) & 0xFF, (spa >> 16) & 0xFF,
            (spa >> 8) & 0xFF, spa & 0xFF);
 
@@ -1172,7 +1166,7 @@ void arp_handle_request(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
     // Ethernet header
     memcpy(reth->eth_dst, arp->arp_sha, 6);   // 对方 MAC
     extern uint8_t local_mac[ETH_ALEN];
-    memcpy(reth->eth_src, local_mac, 6);      // 我 MAC
+    memcpy(reth->eth_src, interface_mac, 6);      // 我 MAC
     reth->eth_type = htons(ETH_P_ARP);
 
     // ARP header
@@ -1182,8 +1176,8 @@ void arp_handle_request(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
     rarp->arp_pln = 4;
     rarp->arp_op = htons(2); // reply
 
-    memcpy(rarp->arp_sha, local_mac, 6);
-    rarp->arp_spa = htonl(local_ip);        // 🔥 转换为网络字节序
+    memcpy(rarp->arp_sha, interface_mac, 6);
+    rarp->arp_spa = htonl(interface_ip);        // 🔥 转换为网络字节序
 
     memcpy(rarp->arp_tha, arp->arp_sha, 6);
     rarp->arp_tpa = arp->arp_spa;            // ✅ 已经是网络字节序，直接复制
@@ -1216,6 +1210,8 @@ uint8_t *arp_cache_lookup(uint32_t ip) {
                    arp_table[i].ip & 0xFF);
         }
         if (arp_table[i].valid && arp_table[i].ip == ip) {
+            if (arp_table[i].is_static)
+                return arp_table[i].mac;
             if ((uint32_t)(ticks - arp_updated_at[i]) >=
                 ARP_CACHE_TTL_TICKS) {
                 printf("[arp] cache entry expired after %u ticks\n",
@@ -1246,8 +1242,9 @@ void arp_pending_poll(void) {
         for (int j = 0; j < ARP_TABLE_SIZE; ++j) {
             if (arp_table[j].valid &&
                 arp_table[j].ip == arp_pending[i].next_hop &&
-                (uint32_t)(ticks - arp_updated_at[j]) <
-                    ARP_CACHE_TTL_TICKS) {
+                (arp_table[j].is_static ||
+                 (uint32_t)(ticks - arp_updated_at[j]) <
+                    ARP_CACHE_TTL_TICKS)) {
                 mac = arp_table[j].mac;
                 break;
             }
@@ -1276,7 +1273,7 @@ int arp_cache_snapshot(net_arp_info_t *entries, int capacity) {
         uint32_t age;
         if (!arp_table[i].valid) continue;
         age = (uint32_t)(ticks - arp_updated_at[i]);
-        if (age >= ARP_CACHE_TTL_TICKS) {
+        if (!arp_table[i].is_static && age >= ARP_CACHE_TTL_TICKS) {
             arp_table[i].valid = 0;
             arp_updated_at[i] = 0;
             continue;
@@ -1284,8 +1281,8 @@ int arp_cache_snapshot(net_arp_info_t *entries, int capacity) {
         entries[count].ip = arp_table[i].ip;
         memcpy(entries[count].mac, arp_table[i].mac, 6);
         entries[count].valid = 1;
-        entries[count].reserved = 0;
-        entries[count].age_seconds = age / PIT_FREQUENCY;
+        entries[count].reserved = arp_table[i].is_static ? 1 : 0;
+        entries[count].age_seconds = arp_table[i].is_static ? 0 : age / PIT_FREQUENCY;
         ++count;
     }
     return count;
@@ -1294,13 +1291,34 @@ int arp_cache_snapshot(net_arp_info_t *entries, int capacity) {
 int arp_cache_clear(uint32_t ip, int clear_all) {
     int removed = 0;
     for (int i = 0; i < ARP_TABLE_SIZE; ++i) {
+        /* arp -d explicitly removes both dynamic and static entries. */
         if (arp_table[i].valid && (clear_all || arp_table[i].ip == ip)) {
             arp_table[i].valid = 0;
+            arp_table[i].is_static = 0;
             arp_updated_at[i] = 0;
             ++removed;
         }
     }
     return removed;
+}
+
+int arp_cache_set_static(uint32_t ip, const uint8_t *mac) {
+    int slot = -1;
+    if (!ip || !mac) return -1;
+    for (int i = 0; i < ARP_TABLE_SIZE; ++i) {
+        if (arp_table[i].valid && arp_table[i].ip == ip) {
+            slot = i;
+            break;
+        }
+        if (!arp_table[i].valid && slot < 0) slot = i;
+    }
+    if (slot < 0) return -2;
+    arp_table[slot].ip = ip;
+    memcpy(arp_table[slot].mac, mac, ETH_ALEN);
+    arp_table[slot].valid = 1;
+    arp_table[slot].is_static = 1;
+    arp_updated_at[slot] = ticks;
+    return 0;
 }
 
 int arp_resolve(net_device_t *dev, uint32_t ip) {
@@ -1314,6 +1332,11 @@ int arp_resolve(net_device_t *dev, uint32_t ip) {
  * @brief 发送 ARP 请求（谁是 target_ip）
  */
 void arp_send_request(net_device_t *dev, uint32_t target_ip) {
+    uint32_t interface_ip;
+    const uint8_t *interface_mac;
+    if (!dev || !dev->send) return;
+    interface_ip = dev->ip_addr ? dev->ip_addr : local_ip;
+    interface_mac = dev->mac_addr;
     uint8_t buf[64];
     memset(buf, 0, sizeof(buf));
 
@@ -1322,8 +1345,7 @@ void arp_send_request(net_device_t *dev, uint32_t target_ip) {
 
     // Ethernet header
     memset(eth->eth_dst, 0xFF, 6);          // broadcast
-    extern uint8_t local_mac[ETH_ALEN];
-    memcpy(eth->eth_src, local_mac, 6);
+    memcpy(eth->eth_src, interface_mac, ETH_ALEN);
     eth->eth_type = htons(ETH_P_ARP);
 
     // ARP header
@@ -1333,8 +1355,8 @@ void arp_send_request(net_device_t *dev, uint32_t target_ip) {
     arp->arp_pln = 4;
     arp->arp_op = htons(1);                  // request
 
-    memcpy(arp->arp_sha, local_mac, 6);
-    arp->arp_spa = htonl(local_ip);          // 🔥 转换为网络字节序
+    memcpy(arp->arp_sha, interface_mac, ETH_ALEN);
+    arp->arp_spa = htonl(interface_ip);          // 🔥 转换为网络字节序
 
     memset(arp->arp_tha, 0x00, 6);
     arp->arp_tpa = htonl(target_ip);         // 🔥 转换为网络字节序
@@ -1350,19 +1372,19 @@ void arp_send_request(net_device_t *dev, uint32_t target_ip) {
  * @brief 处理 ARP Reply（别人告诉我"某 IP 的 MAC 是多少"）
  */
 void arp_handle_reply(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
-    extern uint32_t local_ip;
+    uint32_t interface_ip = (dev && dev->ip_addr) ? dev->ip_addr : local_ip;
 
     // 🔥 验证：ARP reply 的目标必须是我们
-    if (ntohl(arp->arp_tpa) != local_ip) {
+    if (ntohl(arp->arp_tpa) != interface_ip) {
         printf("[arp] reply not for us (tpa=%d.%d.%d.%d, local_ip=%d.%d.%d.%d)\n",
                (ntohl(arp->arp_tpa) >> 24) & 0xFF,
                (ntohl(arp->arp_tpa) >> 16) & 0xFF,
                (ntohl(arp->arp_tpa) >> 8) & 0xFF,
                ntohl(arp->arp_tpa) & 0xFF,
-               (local_ip >> 24) & 0xFF,
-               (local_ip >> 16) & 0xFF,
-               (local_ip >> 8) & 0xFF,
-               local_ip & 0xFF);
+               (interface_ip >> 24) & 0xFF,
+               (interface_ip >> 16) & 0xFF,
+               (interface_ip >> 8) & 0xFF,
+               interface_ip & 0xFF);
         return;
     }
 
@@ -1423,15 +1445,21 @@ static void arp_cache_update(uint32_t ip_addr, uint8_t *mac_addr) {
 
     // 查找空闲位置或更新已存在项
     for (int i = 0; i < ARP_TABLE_SIZE; i++) {
+        if (arp_table[i].valid && arp_table[i].ip == ip_addr &&
+            arp_table[i].is_static) {
+            arp_pending_poll();
+            return;
+        }
         if (!arp_table[i].valid || arp_table[i].ip == ip_addr) {
             arp_table[i].ip = ip_addr;
             memcpy(arp_table[i].mac, mac_addr, 6);
             arp_table[i].valid = 1;
+            arp_table[i].is_static = 0;
             arp_updated_at[i] = ticks;
             arp_pending_poll();
             return;
         }
-        {
+        if (!arp_table[i].is_static) {
             uint32_t age = (uint32_t)(ticks - arp_updated_at[i]);
             if (replacement < 0 || age > oldest_age) {
                 replacement = i;

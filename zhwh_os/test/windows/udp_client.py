@@ -51,8 +51,8 @@ def main() -> None:
             )
             try:
                 reply, source = sock.recvfrom(2048)
-            except TimeoutError:
-                print(f"timeout waiting for echo seq={sequence}")
+            except (TimeoutError, OSError) as error:
+                print(f"no echo seq={sequence}: {error}")
             else:
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
                 ok = reply == payload

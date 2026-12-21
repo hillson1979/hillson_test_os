@@ -63,6 +63,7 @@ unsigned int time_seconds(void);
 #define NET_ARP_SHOW 0
 #define NET_ARP_RESOLVE 1
 #define NET_ARP_CLEAR 2
+#define NET_ARP_SET_STATIC 3
 
 struct net_arp_info {
     uint32_t ip;

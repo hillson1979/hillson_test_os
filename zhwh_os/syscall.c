@@ -1788,6 +1788,14 @@ void syscall_dispatch(struct trapframe *tf) {
                 tf->eax = dev ? arp_resolve(dev, ip) : -2;
             } else if (operation == NET_ARP_CLEAR) {
                 tf->eax = arp_cache_clear(ip, ip == 0);
+            } else if (operation == NET_ARP_SET_STATIC) {
+                net_arp_info_t entry;
+                if (!user_entries || copy_from_user(&entry, user_entries,
+                                                     sizeof(entry)) != 0) {
+                    tf->eax = -1;
+                    break;
+                }
+                tf->eax = arp_cache_set_static(ip, entry.mac);
             } else {
                 tf->eax = -3;
             }
