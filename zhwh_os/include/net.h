@@ -84,6 +84,19 @@ typedef struct {
     int      valid;
 } arp_entry_t;
 
+/* Stable userspace view of one neighbour-cache entry. */
+typedef struct {
+    uint32_t ip;
+    uint8_t mac[6];
+    uint8_t valid;
+    uint8_t reserved;
+    uint32_t age_seconds;
+} net_arp_info_t;
+
+#define NET_ARP_SHOW     0
+#define NET_ARP_RESOLVE  1
+#define NET_ARP_CLEAR    2
+
 // ==================== IP ====================
 
 #define IP_HDR_LEN 20            // IP头部长度
@@ -237,6 +250,10 @@ int arp_request(net_device_t *dev, uint32_t ip_addr);
 void arp_handle(net_device_t *dev, uint8_t *data, uint32_t len);
 uint8_t *arp_cache_lookup(uint32_t ip);
 void arp_send_request(net_device_t *dev, uint32_t target_ip);
+int arp_cache_snapshot(net_arp_info_t *entries, int capacity);
+int arp_cache_clear(uint32_t ip, int clear_all);
+int arp_resolve(net_device_t *dev, uint32_t ip);
+void arp_pending_poll(void);
 
 // 🔥 通用网络设备轮询接收和诊断
 void net_poll_rx(net_device_t *dev);

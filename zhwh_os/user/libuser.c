@@ -561,6 +561,19 @@ int net_arp(const char *dev_name, int scan) {
     return ret;
 }
 
+int net_arp_control(const char *dev_name, int operation, uint32_t ip,
+                    struct net_arp_info *entries, int capacity) {
+    int ret;
+    __asm__ volatile (
+        "int $0x80"
+        : "=a"(ret)
+        : "a"(SYS_NET_ARP_CONTROL), "b"(dev_name), "c"(operation),
+          "d"(ip), "S"(entries), "D"(capacity)
+        : "memory", "cc"
+    );
+    return ret;
+}
+
 // 🔥 转储 RX 寄存器（详细）系统调用
 int net_dump_rx_regs(const char *dev_name) {
     int ret;

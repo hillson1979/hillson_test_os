@@ -700,15 +700,29 @@ bool QIAssistant::keyPressQt(int qtKey, int unicode, int modifiers)
     if (m_ime.enabled && m_ime.composition_len) {
         if (qtKey == Qt::Key_Escape) { chinese_ime_clear(&m_ime); return true; }
         if (qtKey == Qt::Key_Backspace) { chinese_ime_backspace(&m_ime); return true; }
+        if (qtKey == Qt::Key_Left) {
+            chinese_ime_move_selection(&m_ime, -1); return true;
+        }
+        if (qtKey == Qt::Key_Right) {
+            chinese_ime_move_selection(&m_ime, 1); return true;
+        }
+        if (qtKey == Qt::Key_Up) {
+            chinese_ime_change_page(&m_ime, -1); return true;
+        }
+        if (qtKey == Qt::Key_Down) {
+            chinese_ime_change_page(&m_ime, 1); return true;
+        }
         if (qtKey == Qt::Key_PageUp || unicode == '-') {
             chinese_ime_change_page(&m_ime, -1); return true;
         }
         if (qtKey == Qt::Key_PageDown || unicode == '=') {
             chinese_ime_change_page(&m_ime, 1); return true;
         }
-        if (unicode == ' ' || (unicode >= '1' && unicode <= '5')) {
+        if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter ||
+            unicode == ' ' || (unicode >= '1' && unicode <= '5')) {
             char selected[5];
-            int slot = unicode == ' ' ? 0 : unicode - '1';
+            int slot = (unicode >= '1' && unicode <= '5') ? unicode - '1' :
+                       chinese_ime_selected_slot(&m_ime);
             if (chinese_ime_select(&m_ime, slot, selected)) insertUtf8(selected);
             return true;
         }

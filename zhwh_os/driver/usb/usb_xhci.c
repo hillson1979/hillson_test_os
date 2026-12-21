@@ -4772,6 +4772,7 @@ static void xhci_schedule_transfer(struct usb_transfer_t *transfer)
 static void xhci_wait_transfer(struct usb_transfer_t *transfer)
 {
     struct xhci_dev_t *xhci = (struct xhci_dev_t *)transfer->dev->priv;
+    extern uint32_t ticks;
 
     /* SET_ADDRESS already handled via Address Device command 闁?instant success */
     if (transfer->trans_head && transfer->trans_head->data == (void *)0x1) {
@@ -4789,10 +4790,11 @@ static void xhci_wait_transfer(struct usb_transfer_t *transfer)
     int endpoint_retries = 0;
 
     struct xhci_trb_t event;
-    volatile int timeout = 1000000;  /* 1 second */
+    uint32_t wait_start = ticks;
+    unsigned int timeout_guard = 200000;
     unsigned int hid_service_div = 0;
 
-    while (timeout--) {
+    while ((uint32_t)(ticks - wait_start) < 25u && timeout_guard--) {
         /* Drain and dispatch the shared event ring directly.  Calling the
          * global interrupt poller here can recurse into another synchronous
          * transfer waiter; xhci_drain_events() already latches completions
@@ -4943,9 +4945,13 @@ static void xhci_wait_transfer(struct usb_transfer_t *transfer)
                                 mmio_read32(xhci->db_base +
                                             transfer->dev->num * 4);
                                 continue;
-                            }
-                        }
-                    }
+        }
+    }
+    transfer->success = 0;
+    usb_printk("xhci: transfer timed out slot=%d ep=%d type=%d\n",
+               transfer->dev ? transfer->dev->num : 0, my_ep,
+               transfer->type);
+}
                 }
                 xhci_error_regs("xhci transfer failed", "cc=%x ep=%x remain=%x",
                                 (uint32_t)cc, (uint32_t)ep_id, residual);

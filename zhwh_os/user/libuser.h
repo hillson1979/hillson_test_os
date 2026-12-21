@@ -28,6 +28,7 @@
 #define SYS_SOCKET_SENDTO 106
 #define SYS_SOCKET_RECVFROM 107
 #define SYS_SOCKET_CLOSE 108
+#define SYS_NET_ARP_CONTROL 109
 #define SYS_TTY_READ 99
 #define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
@@ -59,6 +60,17 @@ unsigned int time_seconds(void);
 #define SYS_NET_DUMP_REGS 48
 #define SYS_GUI_INPUT_READ 72    // 🔥 转储网卡寄存器状态
 #define SYS_NET_ARP 49          // 🔥 ARP 命令（显示/扫描 ARP 缓存）
+#define NET_ARP_SHOW 0
+#define NET_ARP_RESOLVE 1
+#define NET_ARP_CLEAR 2
+
+struct net_arp_info {
+    uint32_t ip;
+    uint8_t mac[6];
+    uint8_t valid;
+    uint8_t reserved;
+    uint32_t age_seconds;
+};
 #define SYS_NET_DUMP_RX_REGS 50 // 🔥 转储 RX 寄存器（详细）
 #define SYS_NET_IFUP 51        // 🔥 启动网络接口
 // #define SYS_NET_RAW_DUMP_RX_DESC 52  // 🔥 暂时注释掉
@@ -158,6 +170,8 @@ int net_poll_rx(void);  // 🔥 轮询RX（调试用）
 int net_poll_rx_step(void);  // bounded AIC Wi-Fi RX progress step
 int net_dump_regs(const char *dev_name);  // 🔥 转储网卡寄存器状态（指定设备）
 int net_arp(const char *dev_name, int scan);  // 🔥 ARP 命令（指定设备，scan=1 扫描并更新缓存，scan=0 仅显示）
+int net_arp_control(const char *dev_name, int operation, uint32_t ip,
+                    struct net_arp_info *entries, int capacity);
 int net_dump_rx_regs(const char *dev_name);  // 🔥 转储 RX 寄存器（指定设备）
 int net_ifup(const char *dev_name);  // 🔥 启动网络接口
 int net_bind_udp(int port);  // 🔥 绑定 UDP 端口

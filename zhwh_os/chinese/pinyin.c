@@ -65,6 +65,7 @@ void chinese_ime_clear(chinese_ime_t *ime)
     ime->composition_len = 0;
     ime->composition[0] = 0;
     ime->page = 0;
+    ime->selected = 0;
 }
 
 int chinese_ime_input_letter(chinese_ime_t *ime, int letter)
@@ -76,6 +77,7 @@ int chinese_ime_input_letter(chinese_ime_t *ime, int letter)
     ime->composition[ime->composition_len++] = (char)letter;
     ime->composition[ime->composition_len] = 0;
     ime->page = 0;
+    ime->selected = 0;
     return 1;
 }
 
@@ -84,6 +86,7 @@ int chinese_ime_backspace(chinese_ime_t *ime)
     if (!ime || !ime->composition_len) return 0;
     ime->composition[--ime->composition_len] = 0;
     ime->page = 0;
+    ime->selected = 0;
     return 1;
 }
 
@@ -112,7 +115,33 @@ int chinese_ime_change_page(chinese_ime_t *ime, int delta)
     ime->page += delta;
     if (ime->page < 0) ime->page = 0;
     if (ime->page >= pages) ime->page = pages - 1;
+    ime->selected = 0;
     return 1;
+}
+
+int chinese_ime_move_selection(chinese_ime_t *ime, int delta)
+{
+    int count, first, available, next;
+    if (!ime || !ime->composition_len) return 0;
+    count = chinese_ime_candidate_count(ime);
+    first = ime->page * 5;
+    available = count - first;
+    if (available > 5) available = 5;
+    if (available <= 0) {
+        ime->selected = 0;
+        return 1;
+    }
+    next = ime->selected + delta;
+    if (next < 0) next = 0;
+    if (next >= available) next = available - 1;
+    ime->selected = next;
+    return 1;
+}
+
+int chinese_ime_selected_slot(const chinese_ime_t *ime)
+{
+    if (!ime || !ime->composition_len) return 0;
+    return ime->selected;
 }
 
 int chinese_ime_candidate(const chinese_ime_t *ime, int slot, char out[5])
@@ -144,6 +173,8 @@ const char *chinese_ime_candidates(const chinese_ime_t *ime,
         for (slot = 0; slot < 5; ++slot) {
             char candidate[5]; int i;
             if (!chinese_ime_candidate(ime, slot, candidate)) break;
+            if (n < out_size - 2)
+                out[n++] = slot == ime->selected ? '>' : ' ';
             if (n < out_size - 2) out[n++] = (char)('1' + slot);
             if (n < out_size - 2) out[n++] = ':';
             for (i = 0; candidate[i] && n < out_size - 1; ++i)

@@ -67,6 +67,26 @@ static bool term_valid_ipv4(const char *ip) {
     return false;
 }
 
+static bool term_parse_ipv4(const char *text, uint32_t *result) {
+    uint32_t ip = 0;
+    if (!text || !result) return false;
+    for (int part = 0; part < 4; ++part) {
+        int value = 0, digits = 0;
+        while (*text >= '0' && *text <= '9') {
+            value = value * 10 + (*text++ - '0');
+            if (value > 255) return false;
+            ++digits;
+        }
+        if (!digits) return false;
+        ip = (ip << 8) | (uint32_t)value;
+        if (part < 3) {
+            if (*text++ != '.') return false;
+        } else if (*text) return false;
+    }
+    *result = ip;
+    return true;
+}
+
 static bool term_agent_call(const char *text, char *name, int cap) {
     const char *marker = "[[CALL:";
     while (*text) {
@@ -1308,15 +1328,29 @@ bool QTerminal::keyPressQt(int qtKey, int uni, int modifiers) {
     if (m_ime.enabled && m_ime.composition_len) {
         if (qtKey == Qt::Key_Escape) { chinese_ime_clear(&m_ime); return true; }
         if (qtKey == Qt::Key_Backspace) { chinese_ime_backspace(&m_ime); return true; }
+        if (qtKey == Qt::Key_Left) {
+            chinese_ime_move_selection(&m_ime, -1); return true;
+        }
+        if (qtKey == Qt::Key_Right) {
+            chinese_ime_move_selection(&m_ime, 1); return true;
+        }
+        if (qtKey == Qt::Key_Up) {
+            chinese_ime_change_page(&m_ime, -1); return true;
+        }
+        if (qtKey == Qt::Key_Down) {
+            chinese_ime_change_page(&m_ime, 1); return true;
+        }
         if (qtKey == Qt::Key_PageUp || uni == '-') {
             chinese_ime_change_page(&m_ime, -1); return true;
         }
         if (qtKey == Qt::Key_PageDown || uni == '=') {
             chinese_ime_change_page(&m_ime, 1); return true;
         }
-        if (uni == ' ' || (uni >= '1' && uni <= '5')) {
+        if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter ||
+            uni == ' ' || (uni >= '1' && uni <= '5')) {
             char selected[5];
-            int slot = uni == ' ' ? 0 : uni - '1';
+            int slot = (uni >= '1' && uni <= '5') ? uni - '1' :
+                       chinese_ime_selected_slot(&m_ime);
             if (chinese_ime_select(&m_ime, slot, selected)) insertUtf8(selected);
             return true;
         }

@@ -28,6 +28,20 @@ static arp_entry_t arp_table[ARP_TABLE_SIZE];  // 🔥 改为全局可见，方�
 static uint32_t arp_updated_at[ARP_TABLE_SIZE];
 #define ARP_CACHE_TTL_TICKS (30u * PIT_FREQUENCY)
 
+#define ARP_PENDING_MAX 8
+#define ARP_PENDING_TTL_TICKS (10u * PIT_FREQUENCY)
+#define ARP_PENDING_RETRY_TICKS (1u * PIT_FREQUENCY)
+typedef struct {
+    int used;
+    net_device_t *dev;
+    uint32_t next_hop;
+    uint32_t queued_at;
+    uint32_t last_arp_at;
+    uint16_t length;
+    uint8_t packet[ETH_MTU];
+} arp_pending_packet_t;
+static arp_pending_packet_t arp_pending[ARP_PENDING_MAX];
+
 // 网络统计
 net_stats_t net_stats;
 
@@ -55,6 +69,9 @@ uint8_t eth_broadcast[ETH_ALEN] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 // 前向声明
 static void arp_cache_update(uint32_t ip_addr, uint8_t *mac_addr);
+static int arp_pending_enqueue(net_device_t *dev, uint32_t next_hop,
+                               uint32_t dst_ip, uint8_t protocol,
+                               const uint8_t *data, uint32_t len);
 
 /**
  * @brief 网络初始化
@@ -69,6 +86,7 @@ void net_init(void) {
     // 清零ARP表
     memset(arp_table, 0, sizeof(arp_table));
     memset(arp_updated_at, 0, sizeof(arp_updated_at));
+    memset(arp_pending, 0, sizeof(arp_pending));
 
     // 清零统计信息
     memset(&net_stats, 0, sizeof(net_stats));
@@ -373,6 +391,55 @@ static int eth_send(net_device_t *dev, uint8_t *dst_mac, uint16_t eth_type,
     return ret;
 }
 
+static int arp_pending_enqueue(net_device_t *dev, uint32_t next_hop,
+                               uint32_t dst_ip, uint8_t protocol,
+                               const uint8_t *data, uint32_t len) {
+    uint32_t total_len = sizeof(ip_hdr_t) + len;
+    uint8_t candidate[ETH_MTU];
+    ip_hdr_t *ip;
+    int free_slot = -1;
+
+    if (!dev || !data || total_len > sizeof(candidate)) return -1;
+    ip = (ip_hdr_t *)candidate;
+    ip->ip_verhlen = 0x45;
+    ip->ip_tos = 0;
+    ip->ip_len = htons(total_len);
+    ip->ip_id = htons(1);
+    ip->ip_off = 0;
+    ip->ip_ttl = IP_TTL;
+    ip->ip_proto = protocol;
+    ip->ip_sum = 0;
+    ip->ip_src = htonl(dev->ip_addr);
+    ip->ip_dst = htonl(dst_ip);
+    ip->ip_sum = internet_checksum((uint16_t *)ip, sizeof(ip_hdr_t));
+    memcpy(candidate + sizeof(ip_hdr_t), data, len);
+
+    for (int i = 0; i < ARP_PENDING_MAX; ++i) {
+        if (!arp_pending[i].used) {
+            if (free_slot < 0) free_slot = i;
+            continue;
+        }
+        if (arp_pending[i].dev == dev &&
+            arp_pending[i].next_hop == next_hop &&
+            arp_pending[i].length == total_len &&
+            memcmp(arp_pending[i].packet, candidate, total_len) == 0)
+            return 0;
+    }
+    if (free_slot < 0) return -EAGAIN;
+
+    arp_pending[free_slot].used = 1;
+    arp_pending[free_slot].dev = dev;
+    arp_pending[free_slot].next_hop = next_hop;
+    arp_pending[free_slot].queued_at = ticks;
+    arp_pending[free_slot].last_arp_at = ticks;
+    arp_pending[free_slot].length = (uint16_t)total_len;
+    memcpy(arp_pending[free_slot].packet, candidate, total_len);
+    printf("[arp] queued IP packet slot=%d next-hop=%d.%d.%d.%d len=%u\n",
+           free_slot, (next_hop >> 24) & 255, (next_hop >> 16) & 255,
+           (next_hop >> 8) & 255, next_hop & 255, total_len);
+    return 0;
+}
+
 /**
  * @brief 以太网输入处理
  */
@@ -457,6 +524,7 @@ int ip_input(net_device_t *dev, uint8_t *data, uint32_t len) {
  */
 int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
               uint8_t *data, uint32_t len) {
+    if (!dev || !data || sizeof(ip_hdr_t) + len > ETH_MTU) return -1;
     printf("[net] IP output: dst=%d.%d.%d.%d, proto=%d, len=%d\n",
            (dst_ip >> 24) & 0xFF, (dst_ip >> 16) & 0xFF,
            (dst_ip >> 8) & 0xFF, dst_ip & 0xFF, protocol, len);
@@ -503,10 +571,13 @@ int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
                (net_dst >> 24) & 0xFF, (net_dst >> 16) & 0xFF,
                (net_dst >> 8) & 0xFF, net_dst & 0xFF);
 
-        /* Resolve neighbours asynchronously.  ip_output() is reachable from
-         * desktop syscalls, so it must never poll USB or wait for ARP here. */
+        /* Preserve the packet before starting asynchronous neighbour
+         * resolution. Desktop syscalls must never wait or poll USB here. */
+        int queued = arp_pending_enqueue(dev, net_dst, dst_ip, protocol,
+                                         data, len);
+        if (queued < 0) return queued;
         arp_send_request(dev, net_dst);
-        return -EAGAIN;
+        return 0;
 
         // 🔥 等待 ARP reply（中断驱动）
         printf("[net] Waiting up to 1 second for a fresh ARP reply...\n");
@@ -1162,6 +1233,83 @@ uint8_t *arp_cache_lookup(uint32_t ip) {
     return NULL;
 }
 
+void arp_pending_poll(void) {
+    for (int i = 0; i < ARP_PENDING_MAX; ++i) {
+        uint8_t *mac = NULL;
+        if (!arp_pending[i].used) continue;
+        if ((uint32_t)(ticks - arp_pending[i].queued_at) >=
+            ARP_PENDING_TTL_TICKS) {
+            printf("[arp] pending packet slot=%d expired\n", i);
+            arp_pending[i].used = 0;
+            continue;
+        }
+        for (int j = 0; j < ARP_TABLE_SIZE; ++j) {
+            if (arp_table[j].valid &&
+                arp_table[j].ip == arp_pending[i].next_hop &&
+                (uint32_t)(ticks - arp_updated_at[j]) <
+                    ARP_CACHE_TTL_TICKS) {
+                mac = arp_table[j].mac;
+                break;
+            }
+        }
+        if (mac) {
+            int sent = eth_send(arp_pending[i].dev, mac, ETH_P_IP,
+                                arp_pending[i].packet,
+                                arp_pending[i].length);
+            if (sent >= 0) {
+                printf("[arp] flushed pending IP packet slot=%d\n", i);
+                arp_pending[i].used = 0;
+            }
+        } else if ((uint32_t)(ticks - arp_pending[i].last_arp_at) >=
+                   ARP_PENDING_RETRY_TICKS) {
+            arp_pending[i].last_arp_at = ticks;
+            arp_send_request(arp_pending[i].dev,
+                             arp_pending[i].next_hop);
+        }
+    }
+}
+
+int arp_cache_snapshot(net_arp_info_t *entries, int capacity) {
+    int count = 0;
+    if (!entries || capacity <= 0) return -1;
+    for (int i = 0; i < ARP_TABLE_SIZE && count < capacity; ++i) {
+        uint32_t age;
+        if (!arp_table[i].valid) continue;
+        age = (uint32_t)(ticks - arp_updated_at[i]);
+        if (age >= ARP_CACHE_TTL_TICKS) {
+            arp_table[i].valid = 0;
+            arp_updated_at[i] = 0;
+            continue;
+        }
+        entries[count].ip = arp_table[i].ip;
+        memcpy(entries[count].mac, arp_table[i].mac, 6);
+        entries[count].valid = 1;
+        entries[count].reserved = 0;
+        entries[count].age_seconds = age / PIT_FREQUENCY;
+        ++count;
+    }
+    return count;
+}
+
+int arp_cache_clear(uint32_t ip, int clear_all) {
+    int removed = 0;
+    for (int i = 0; i < ARP_TABLE_SIZE; ++i) {
+        if (arp_table[i].valid && (clear_all || arp_table[i].ip == ip)) {
+            arp_table[i].valid = 0;
+            arp_updated_at[i] = 0;
+            ++removed;
+        }
+    }
+    return removed;
+}
+
+int arp_resolve(net_device_t *dev, uint32_t ip) {
+    if (!dev || !ip) return -1;
+    if (arp_cache_lookup(ip)) return 1;
+    arp_send_request(dev, ip);
+    return 0;
+}
+
 /**
  * @brief 发送 ARP 请求（谁是 target_ip）
  */
@@ -1280,6 +1428,7 @@ static void arp_cache_update(uint32_t ip_addr, uint8_t *mac_addr) {
             memcpy(arp_table[i].mac, mac_addr, 6);
             arp_table[i].valid = 1;
             arp_updated_at[i] = ticks;
+            arp_pending_poll();
             return;
         }
         {
@@ -1296,6 +1445,7 @@ static void arp_cache_update(uint32_t ip_addr, uint8_t *mac_addr) {
         memcpy(arp_table[replacement].mac, mac_addr, 6);
         arp_table[replacement].valid = 1;
         arp_updated_at[replacement] = ticks;
+        arp_pending_poll();
     }
 }
 

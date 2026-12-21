@@ -58,6 +58,7 @@ private:
     void showUsbLogPage();
     bool drainTtyOutput();
     void runAgentAsk(const char *prompt);
+    void runArpCommand(const char *args);
     bool insertUtf8(const char *text);
 };
 

@@ -34,6 +34,10 @@
 #include <mm/kheap.h>
 #include <usb_log.h>
 
+extern uint32_t ticks;
+#define USB_MSD_LOCK_TIMEOUT_TICKS 25u
+#define USB_MSD_LOCK_GUARD 200000u
+
 #define SCSI_CMD_TEST_UNIT_READY        0x00
 #define SCSI_CMD_REQUEST_SENSE          0x03
 #define SCSI_CMD_INQUIRY                0x12
@@ -256,12 +260,15 @@ static int send_scsi_cmd(struct usb_interface_t *iface,
                      sizeof("[AI-MSC] READ waiting for device lock\n") - 1);
     {
         int locked = 0;
-        for (int wait = 0; wait < 2000; ++wait) {
+        uint32_t lock_start = ticks;
+        unsigned int lock_guard = USB_MSD_LOCK_GUARD;
+        while ((uint32_t)(ticks - lock_start) <
+                   USB_MSD_LOCK_TIMEOUT_TICKS && lock_guard--) {
             if (kernel_mutex_trylock(&iface->usb->lock) == 0) {
                 locked = 1;
                 break;
             }
-            tick_delay(1000);
+            __asm__ volatile("pause" : : : "memory");
         }
         if (!locked) {
             usb_printk("usb-msd: device lock timeout (cmd=0x%x)\n", cmd);
@@ -403,12 +410,15 @@ int usb_msd_eject(struct usb_interface_t *iface)
 
     {
         int locked = 0;
-        for (int wait = 0; wait < 2000; ++wait) {
+        uint32_t lock_start = ticks;
+        unsigned int lock_guard = USB_MSD_LOCK_GUARD;
+        while ((uint32_t)(ticks - lock_start) <
+                   USB_MSD_LOCK_TIMEOUT_TICKS && lock_guard--) {
             if (kernel_mutex_trylock(&iface->usb->lock) == 0) {
                 locked = 1;
                 break;
             }
-            tick_delay(1000);
+            __asm__ volatile("pause" : : : "memory");
         }
         if (!locked) {
             usb_printk("usb-msd: device lock timeout (eject)\n");

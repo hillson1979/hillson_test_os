@@ -83,6 +83,7 @@ static uint32_t graph_trace_clock(void)
 #define SYS_SOCKET_SENDTO 106
 #define SYS_SOCKET_RECVFROM 107
 #define SYS_SOCKET_CLOSE 108
+#define SYS_NET_ARP_CONTROL 109
 #define SYS_NET_DUMP_REGS 48     // ???? ???????????????????????????
 #define SYS_NET_ARP 49           // ???? ARP ????????????????????? ARP ?????????
 #define SYS_NET_DUMP_RX_REGS 50 // ???? ?????? RX ?????????????????????
@@ -1612,6 +1613,7 @@ void syscall_dispatch(struct trapframe *tf) {
              * bounded step is safe for cooperative user-space polling and
              * avoids entering the full USB/HID polling path from a GUI loop. */
             aic8800dc_wifi_poll();
+            arp_pending_poll();
             tf->eax = 0;
             break;
         }
@@ -1755,6 +1757,38 @@ void syscall_dispatch(struct trapframe *tf) {
             extern void arp_show_cache(net_device_t *dev, int scan);
             arp_show_cache(dev, scan);
             tf->eax = 0;
+            break;
+        }
+        case SYS_NET_ARP_CONTROL: {
+            const char *dev_name = (const char *)tf->ebx;
+            int operation = (int)tf->ecx;
+            uint32_t ip = tf->edx;
+            net_arp_info_t *user_entries = (net_arp_info_t *)tf->esi;
+            int capacity = (int)tf->edi;
+            net_device_t *dev = NULL;
+
+            if (dev_name && *dev_name)
+                dev = net_device_get(dev_name);
+            if (operation == NET_ARP_SHOW) {
+                net_arp_info_t snapshot[ARP_TABLE_SIZE];
+                int limit = capacity;
+                int count;
+                if (!user_entries || limit <= 0) { tf->eax = -1; break; }
+                if (limit > ARP_TABLE_SIZE) limit = ARP_TABLE_SIZE;
+                count = arp_cache_snapshot(snapshot, limit);
+                if (count > 0 && copy_to_user(user_entries, snapshot,
+                                               (uint32_t)count * sizeof(snapshot[0])) != 0) {
+                    tf->eax = -1;
+                    break;
+                }
+                tf->eax = count;
+            } else if (operation == NET_ARP_RESOLVE) {
+                tf->eax = dev ? arp_resolve(dev, ip) : -2;
+            } else if (operation == NET_ARP_CLEAR) {
+                tf->eax = arp_cache_clear(ip, ip == 0);
+            } else {
+                tf->eax = -3;
+            }
             break;
         }
         case SYS_NET_DUMP_RX_REGS: {
@@ -2585,8 +2619,11 @@ void syscall_dispatch(struct trapframe *tf) {
                 path[3] == 'b' && (path[4] == 0 || path[4] == '/')) {
                 extern int vfs_mount_active(const char *mount_path);
                 extern int xhci_wait_for_msc_mount(unsigned int timeout_ms);
+                /* Do one bounded progress step only.  A GUI command must not
+                 * spend seconds spinning inside the kernel when no disk is
+                 * attached or a controller is not responding. */
                 if (!vfs_mount_active("/usb"))
-                    (void)xhci_wait_for_msc_mount(3000);
+                    (void)xhci_wait_for_msc_mount(1);
                 if (!vfs_mount_active("/usb")) {
                     const char *pending = "USB mount failed or device not ready.\n";
                     int p = 0;
