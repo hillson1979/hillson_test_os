@@ -1,6 +1,7 @@
 #ifndef QAIASSISTANT_H
 #define QAIASSISTANT_H
 #include "qwidget.h"
+#include "chinese_ime.h"
 class QDesktop;
 class QDesktopWindow;
 QDesktopWindow *createAIAssistantApp(QDesktop *desktop);
@@ -10,7 +11,7 @@ public:
     ~QIAssistant() override;
     void paintEvent(QPainter *painter) override;
     const char *className() const override { return "QIAssistant"; }
-    bool keyPressQt(int qtKey, int unicode, bool shift);
+    bool keyPressQt(int qtKey, int unicode, int modifiers);
     void reportLoadProgress(uint32_t percent);
     bool refreshLiveLog();
     int periodicAgent();
@@ -27,11 +28,13 @@ private:
     void showMemory();
     void askGranite(const char *prompt);
     void runEbpfAgent(bool automatic);
+    bool insertUtf8(const char *text);
     char m_output[8192];
     int m_outputLen;
     char m_command[192];
     int m_commandLen;
     int m_commandCursor;
+    chinese_ime_t m_ime;
     char m_history[20][192];
     int m_historyCount;
     int m_historyIndex;
@@ -49,5 +52,5 @@ private:
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,
-                                        int unicode, bool shift);
+                                        int unicode, int modifiers);
 #endif

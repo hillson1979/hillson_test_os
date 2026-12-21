@@ -51,7 +51,7 @@ public:
     int damageCount() const { return m_damageCount; }
     bool takeDamage(int index, int *x, int *y, int *w, int *h);
     bool handleKey(int scancode, bool shift, bool *needRender);
-    bool handleQtKey(int qtKey, int unicode, bool shift, bool *needRender);
+    bool handleQtKey(int qtKey, int unicode, int modifiers, bool *needRender);
 
     // Show desktop (minimize all / restore all)
     void toggleShowDesktop();

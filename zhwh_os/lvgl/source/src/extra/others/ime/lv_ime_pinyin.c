@@ -6,8 +6,13 @@
 /*********************
  *      INCLUDES
  *********************/
+#ifndef HILLSON_PINYIN_DICT_ONLY
 #include "lv_ime_pinyin.h"
-#if LV_USE_IME_PINYIN != 0
+#endif
+
+#if defined(HILLSON_PINYIN_DICT_ONLY) || LV_USE_IME_PINYIN != 0
+
+#ifndef HILLSON_PINYIN_DICT_ONLY
 
 #include <stdio.h>
 
@@ -70,8 +75,9 @@ static char   lv_pinyin_k9_cand_str[LV_IME_PINYIN_K9_CAND_TEXT_NUM + 2][LV_IME_P
 
 static char   lv_pinyin_cand_str[LV_IME_PINYIN_CAND_TEXT_NUM][4];
 static char * lv_btnm_def_pinyin_sel_map[LV_IME_PINYIN_CAND_TEXT_NUM + 3];
+#endif /* !HILLSON_PINYIN_DICT_ONLY */
 
-#if LV_IME_PINYIN_USE_DEFAULT_DICT
+#if defined(HILLSON_PINYIN_DICT_ONLY) || LV_IME_PINYIN_USE_DEFAULT_DICT
 lv_pinyin_dict_t lv_ime_pinyin_def_dict[] = {
     { "a", "啊" },
     { "ai", "愛" },
@@ -398,6 +404,7 @@ lv_pinyin_dict_t lv_ime_pinyin_def_dict[] = {
 };
 #endif
 
+#ifndef HILLSON_PINYIN_DICT_ONLY
 
 /**********************
  *      MACROS
@@ -1196,6 +1203,8 @@ static void pinyin_k9_cand_page_proc(lv_obj_t * obj, uint16_t dir)
 }
 
 #endif  /*LV_IME_PINYIN_USE_K9_MODE*/
+
+#endif  /* !HILLSON_PINYIN_DICT_ONLY */
 
 #endif  /*LV_USE_IME_PINYIN*/
 

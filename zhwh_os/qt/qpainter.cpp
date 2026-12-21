@@ -5,6 +5,8 @@
 
 #include "qpainter.h"
 #include "font8x8.h"
+#include "chinese_font.h"
+#include "chinese_utf8.h"
 
 QPainter::QPainter(uint32_t *framebuffer, int width, int height, int pitch)
     : m_fb(framebuffer)
@@ -114,26 +116,97 @@ void QPainter::drawChar(int x, int y, char ch) {
     }
 }
 
+void QPainter::drawMissingGlyph(int x, int y) {
+    drawRect(x + 1, y + 2, 14, 14);
+    drawLine(x + 3, y + 4, x + 12, y + 13);
+    drawLine(x + 12, y + 4, x + 3, y + 13);
+}
+
+int QPainter::drawCodepoint(int x, int y, uint32_t codepoint, uint32_t next) {
+    chinese_glyph_t glyph;
+    if (codepoint >= 32 && codepoint <= 126) {
+        drawChar(x, y, (char)codepoint);
+        return 8;
+    }
+    if (chinese_font_get_glyph(codepoint, next, &glyph)) {
+        int glyphY = y + glyph.line_height - glyph.base_line -
+                     glyph.box_h - glyph.ofs_y;
+        uint32_t bit = 0;
+        for (int row = 0; row < glyph.box_h; ++row) {
+            for (int col = 0; col < glyph.box_w; ++col, bit += glyph.bpp) {
+                uint32_t byteIndex = bit >> 3;
+                int shift = 8 - glyph.bpp - (int)(bit & 7u);
+                uint8_t alpha = (uint8_t)((glyph.bitmap[byteIndex] >> shift) &
+                    ((1u << glyph.bpp) - 1u));
+                /* Thresholding keeps this backend independent from a specific
+                 * framebuffer read/alpha API.  The original 4bpp anti-aliasing
+                 * data remains available for a later blended renderer. */
+                if (alpha >= (1u << (glyph.bpp - 1)))
+                    drawPixel(x + glyph.ofs_x + col, glyphY + row);
+            }
+        }
+        return glyph.advance ? glyph.advance : 16;
+    }
+    drawMissingGlyph(x, y);
+    return 16;
+}
+
 void QPainter::drawText(int x, int y, const char *text) {
     if (!text) return;
     int cx = x;
     while (*text) {
         if (*text == '\n') {
             cx = x;
-            y += 8;
+            y += textLineHeight();
+            ++text;
         } else {
-            drawChar(cx, y, *text);
-            cx += 8;  // 8px per character
+            uint32_t cp = 0, next = 0;
+            int available = 0;
+            while (available < 4 && text[available]) ++available;
+            int used = chinese_utf8_decode(text, available, &cp);
+            if (used <= 0) break;
+            if (text[used]) {
+                int nextAvailable = 0;
+                while (nextAvailable < 4 && text[used + nextAvailable]) ++nextAvailable;
+                chinese_utf8_decode(text + used, nextAvailable, &next);
+            }
+            cx += drawCodepoint(cx, y, cp, next);
+            text += used;
         }
-        text++;
     }
 }
 
 int QPainter::textWidth(const char *text) const {
     if (!text) return 0;
-    int len = 0;
-    while (*text++) len++;
-    return len * 8;
+    int bytes = 0;
+    while (text[bytes]) ++bytes;
+    return textWidthBytes(text, bytes);
+}
+
+int QPainter::glyphWidth(uint32_t codepoint) const {
+    chinese_glyph_t glyph;
+    if (codepoint >= 32 && codepoint <= 126) return 8;
+    if (chinese_font_get_glyph(codepoint, 0, &glyph))
+        return glyph.advance ? glyph.advance : 16;
+    return 16;
+}
+
+int QPainter::textWidthBytes(const char *text, int bytes) const {
+    int offset = 0, width = 0, lineWidth = 0;
+    if (!text || bytes <= 0) return 0;
+    while (offset < bytes && text[offset]) {
+        uint32_t cp;
+        int used = chinese_utf8_decode(text + offset, bytes - offset, &cp);
+        if (used <= 0) break;
+        if (cp == '\n') {
+            if (lineWidth > width) width = lineWidth;
+            lineWidth = 0;
+        } else {
+            lineWidth += glyphWidth(cp);
+        }
+        offset += used;
+    }
+    return lineWidth > width ? lineWidth : width;
 }
 
 // ============================================================

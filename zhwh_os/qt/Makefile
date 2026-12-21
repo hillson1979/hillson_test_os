@@ -27,14 +27,19 @@ LDFLAGS = $(TARGET_ARCH) -nostdlib -static -T ts_cpp.ld
 
 USER_DIR = ../user
 LVGL_DIR = ../lvgl
+CHINESE_DIR = ../chinese
 INCLUDE_DIR = ../include
 
-INCLUDES = -I. -I./include -I$(USER_DIR) -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/lvgl
+INCLUDES = -I. -I./include -I$(USER_DIR) -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/lvgl \
+	-I$(CHINESE_DIR)/include -I$(LVGL_DIR)/source -I$(LVGL_DIR)/source/src
 
 # Shared OS compatibility objects
 LIB_OBJS = $(USER_DIR)/libuser_nostart.o \
            $(LVGL_DIR)/string_compat.o \
-           $(LVGL_DIR)/libgcc_compat.o
+           $(LVGL_DIR)/libgcc_compat.o \
+	   $(CHINESE_DIR)/utf8.o \
+	   $(CHINESE_DIR)/font_lvgl_simsun.o \
+	   $(CHINESE_DIR)/font_simsun_data.o
 
 # Qt framework core objects
 QT_OBJS = cxx_runtime.o qobject.o qpainter.o qwidget.o
@@ -95,8 +100,13 @@ $(LVGL_DIR)/libgcc_compat.o: $(LVGL_DIR)/libgcc_compat.c
 	@echo "[CC]  $<"
 	@$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
 
+$(CHINESE_DIR)/%.o: $(CHINESE_DIR)/%.c
+	@echo "[CC]  $<"
+	@$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
 clean:
 	@echo "Cleaning..."
-	@rm -f *.o *.elf
+	@rm -f *.o *.elf $(CHINESE_DIR)/utf8.o $(CHINESE_DIR)/font_lvgl_simsun.o \
+		$(CHINESE_DIR)/font_simsun_data.o
 
 .PHONY: all clean

@@ -11,6 +11,7 @@
 #include "qaiassistant.h"
 #include "../ai/models/online/deepseek/deepseek_api.h"
 #include "../qt/include/qnamespace_qt.h"
+#include "chinese_utf8.h"
 
 extern "C" {
 #include "libuser.h"
@@ -179,6 +180,7 @@ QTerminal::QTerminal(QWidget *parent, const char *name)
     m_buf = new char[m_bufMax];
     m_buf[0] = 0; m_bufLen = 0;
     m_cmdLen = 0; m_cmdCursor = 0; m_cmdBuf[0] = 0;
+    chinese_ime_init(&m_ime);
     m_scrollOffset = 0;
     m_histCount = 0; m_histIdx = -1;
     m_usbLogPaging = false;
@@ -1223,7 +1225,9 @@ void QTerminal::paintEvent(QPainter *painter) {
     painter->fillRect(x, y, m_w, m_h);
 
     painter->setColor(0x0000FF00);
-    int maxLines = (m_h - 4) / 10;
+    const int lineHeight = QPainter::textLineHeight();
+    int imeHeight = m_ime.enabled ? lineHeight : 0;
+    int maxLines = (m_h - 4 - lineHeight - imeHeight) / lineHeight;
     int ly = y + 4, col = 0, drawn = 0;
     char *p = m_buf ? m_buf : (char *)"";
     // Skip scrolled lines
@@ -1233,11 +1237,20 @@ void QTerminal::paintEvent(QPainter *painter) {
         if (*p == '\n') p++;
         skip--;
     }
-    while (*p && drawn < maxLines && ly < y + m_h - 8) {
-        if (*p == '\n') { ly += 10; col = 0; drawn++; p++; continue; }
-        if (*p == '\r') { p++; continue; }
-        if (col < 120) { char t[2]={*p,0}; painter->drawText(x+4+col*8, ly, t); }
-        col++; p++;
+    while (*p && drawn < maxLines && ly < y + m_h - lineHeight - imeHeight) {
+        char row[256]; int n = 0;
+        while (*p && *p != '\n' && n < (int)sizeof(row) - 1) {
+            if (*p != '\r') row[n++] = *p;
+            ++p;
+        }
+        while (*p && *p != '\n') ++p;
+        if (*p == '\n') ++p;
+        n = chinese_utf8_prefix(row, n, n);
+        row[n] = 0;
+        painter->setClipRect(x + 4, ly, m_w - 8, lineHeight);
+        painter->drawText(x + 4, ly, row);
+        painter->clearClip();
+        ly += lineHeight; col = 0; ++drawn;
     }
 
     /* Keep a static insertion caret visible at the input position. */
@@ -1252,23 +1265,63 @@ void QTerminal::paintEvent(QPainter *painter) {
          * renderer advances only after seeing a newline. */
         /* Keep the editable prompt anchored to the terminal's last row.  The
          * output loop may stop before that row when the buffer is full. */
-        int inputY = y + m_h - 14;
-        int visible = m_cmdLen;
-        if (visible > 118 - prompt_col) visible = 118 - prompt_col;
-        for (int i = 0; i < visible; ++i) {
-            char t[2] = {m_cmdBuf[i], 0};
-            painter->drawText(x + 4 + (prompt_col + 2 + i) * 8, inputY, t);
+        int inputY = y + m_h - lineHeight - imeHeight;
+        int inputX = x + 4 + (prompt_col + 2) * 8;
+        painter->setClipRect(inputX, inputY, m_w - (inputX - x) - 4, lineHeight);
+        painter->drawText(inputX, inputY, m_cmdBuf);
+        int caretX = inputX + painter->textWidthBytes(m_cmdBuf, m_cmdCursor);
+        if (caretX >= x + m_w - 2) caretX = x + m_w - 3;
+        painter->fillRect(caretX, inputY, 2, lineHeight - 2);
+        painter->clearClip();
+        if (m_ime.enabled) {
+            char candidates[128];
+            painter->setColor(0x0000D8FF);
+            painter->drawText(x + 4, y + m_h - lineHeight,
+                              chinese_ime_candidates(&m_ime, candidates,
+                                                     sizeof(candidates)));
         }
-        int caretCol = prompt_col + 2 + m_cmdCursor;
-        if (caretCol > 119) caretCol = 119;
-        painter->fillRect(x + 4 + caretCol * 8, inputY, 2, 9);
     }
 }
 // Desktop integration
 extern "C" void term_keyPress(void *w, int sc, bool sh) { ((QTerminal*)w)->keyPress(sc, sh); }
-extern "C" void term_qtKeyPress(void *w, int qtKey, int uni, bool sh) { ((QTerminal*)w)->keyPressQt(qtKey, uni, sh); }
+extern "C" void term_qtKeyPress(void *w, int qtKey, int uni, int modifiers) { ((QTerminal*)w)->keyPressQt(qtKey, uni, modifiers); }
 
-bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
+bool QTerminal::insertUtf8(const char *text) {
+    int bytes = 0;
+    if (!text) return false;
+    while (text[bytes]) ++bytes;
+    if (!bytes || m_cmdLen + bytes >= (int)sizeof(m_cmdBuf)) return false;
+    for (int i = m_cmdLen; i >= m_cmdCursor; --i)
+        m_cmdBuf[i + bytes] = m_cmdBuf[i];
+    for (int i = 0; i < bytes; ++i) m_cmdBuf[m_cmdCursor + i] = text[i];
+    m_cmdCursor += bytes;
+    m_cmdLen += bytes;
+    m_histIdx = -1;
+    return true;
+}
+
+bool QTerminal::keyPressQt(int qtKey, int uni, int modifiers) {
+    if (qtKey == Qt::Key_Space && (modifiers & Qt::ControlModifier)) {
+        chinese_ime_toggle(&m_ime);
+        return true;
+    }
+    if (m_ime.enabled && m_ime.composition_len) {
+        if (qtKey == Qt::Key_Escape) { chinese_ime_clear(&m_ime); return true; }
+        if (qtKey == Qt::Key_Backspace) { chinese_ime_backspace(&m_ime); return true; }
+        if (qtKey == Qt::Key_PageUp || uni == '-') {
+            chinese_ime_change_page(&m_ime, -1); return true;
+        }
+        if (qtKey == Qt::Key_PageDown || uni == '=') {
+            chinese_ime_change_page(&m_ime, 1); return true;
+        }
+        if (uni == ' ' || (uni >= '1' && uni <= '5')) {
+            char selected[5];
+            int slot = uni == ' ' ? 0 : uni - '1';
+            if (chinese_ime_select(&m_ime, slot, selected)) insertUtf8(selected);
+            return true;
+        }
+    }
+    if (m_ime.enabled && chinese_ime_input_letter(&m_ime, uni)) return true;
     if (m_usbLogPaging) {
         if (qtKey == Qt::Key_Escape) {
             m_usbLogPaging = false;
@@ -1329,30 +1382,36 @@ bool QTerminal::keyPressQt(int qtKey, int uni, bool /*sh*/) {
     // Backspace
     if (qtKey == Qt::Key_Backspace) {
         if (m_cmdCursor > 0) {
-            for (int i = m_cmdCursor - 1; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
-            --m_cmdLen; --m_cmdCursor; m_cmdBuf[m_cmdLen] = 0;
+            int previous = chinese_utf8_prev_offset(m_cmdBuf, m_cmdLen, m_cmdCursor);
+            int removed = m_cmdCursor - previous;
+            for (int i = previous; i <= m_cmdLen - removed; ++i)
+                m_cmdBuf[i] = m_cmdBuf[i + removed];
+            m_cmdLen -= removed; m_cmdCursor = previous; m_cmdBuf[m_cmdLen] = 0;
         }
         return true;
     }
     if (qtKey == Qt::Key_Delete) {
         if (m_cmdCursor < m_cmdLen) {
-            for (int i = m_cmdCursor; i < m_cmdLen - 1; ++i) m_cmdBuf[i] = m_cmdBuf[i + 1];
-            --m_cmdLen;
+            int next = chinese_utf8_next_offset(m_cmdBuf, m_cmdLen, m_cmdCursor);
+            int removed = next - m_cmdCursor;
+            for (int i = m_cmdCursor; i <= m_cmdLen - removed; ++i)
+                m_cmdBuf[i] = m_cmdBuf[i + removed];
+            m_cmdLen -= removed;
             m_cmdBuf[m_cmdLen] = 0;
         }
         return true;
     }
-    if (qtKey == Qt::Key_Left) { if (m_cmdCursor > 0) --m_cmdCursor; return true; }
-    if (qtKey == Qt::Key_Right) { if (m_cmdCursor < m_cmdLen) ++m_cmdCursor; return true; }
+    if (qtKey == Qt::Key_Left) {
+        m_cmdCursor = chinese_utf8_prev_offset(m_cmdBuf, m_cmdLen, m_cmdCursor); return true;
+    }
+    if (qtKey == Qt::Key_Right) {
+        m_cmdCursor = chinese_utf8_next_offset(m_cmdBuf, m_cmdLen, m_cmdCursor); return true;
+    }
     // Printable characters
-    if (uni >= 32 && uni <= 126) {
-        if (m_cmdLen < 250) {
-            for (int i = m_cmdLen; i > m_cmdCursor; --i) m_cmdBuf[i] = m_cmdBuf[i - 1];
-            m_cmdBuf[m_cmdCursor++] = (char)uni;
-            ++m_cmdLen;
-            m_histIdx = -1;
-        }
-        return true;
+    if (uni >= 32) {
+        char encoded[5]; int bytes = chinese_utf8_encode((uint32_t)uni, encoded);
+        encoded[bytes] = 0;
+        return insertUtf8(encoded);
     }
     return false;
 }

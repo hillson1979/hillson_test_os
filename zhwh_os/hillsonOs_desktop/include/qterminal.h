@@ -6,6 +6,7 @@
 #define QTERMINAL_H
 
 #include "qwidget.h"
+#include "chinese_ime.h"
 
 class QDesktop;
 class QDesktopWindow;
@@ -21,7 +22,7 @@ public:
     const char *className() const override { return "QTerminal"; }
 
     bool keyPress(int scancode, bool shift);
-    bool keyPressQt(int qtKey, int unicode, bool shift);
+    bool keyPressQt(int qtKey, int unicode, int modifiers);
     bool periodic();
     bool hasRunningExec() const { return m_execPid >= 0; }
     void cancelExec();
@@ -40,6 +41,7 @@ private:
     char  m_cmdBuf[256];
     int   m_cmdLen;
     int   m_cmdCursor;
+    chinese_ime_t m_ime;
     int   m_scrollOffset;
     char  m_history[20][256];  // command history
     int   m_histCount;
@@ -56,6 +58,7 @@ private:
     void showUsbLogPage();
     bool drainTtyOutput();
     void runAgentAsk(const char *prompt);
+    bool insertUtf8(const char *text);
 };
 
 #endif // QTERMINAL_H

@@ -25,9 +25,12 @@ public:
     void drawRect(int x, int y, int w, int h);
     void drawLine(int x1, int y1, int x2, int y2);
 
-    // --- Text (built-in 8x12 bitmap font) ---
+    // --- UTF-8 text (ASCII 8x8 + bundled SimSun CJK 16px fallback) ---
     void drawText(int x, int y, const char *text);
     int  textWidth(const char *text) const;   // in pixels
+    int  textWidthBytes(const char *text, int bytes) const;
+    int  glyphWidth(uint32_t codepoint) const;
+    static int textLineHeight() { return 19; }
     static int charWidth() { return 8; }
     static int charHeight() { return 8; }
 
@@ -41,6 +44,8 @@ public:
 
 private:
     void drawChar(int x, int y, char ch);
+    int drawCodepoint(int x, int y, uint32_t codepoint, uint32_t next);
+    void drawMissingGlyph(int x, int y);
     bool isClipped(int x, int y) const;
 
     uint32_t *m_fb;

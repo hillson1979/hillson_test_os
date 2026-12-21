@@ -7,6 +7,7 @@
 #include "../ai/agent/include/ebpf.h"
 #include "../ai/models/online/deepseek/deepseek_api.h"
 #include "../qt/include/qnamespace_qt.h"
+#include "chinese_utf8.h"
 
 extern "C" {
 #include "libuser.h"
@@ -186,6 +187,7 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_outputLen = 0;
     m_commandLen = 0;
     m_commandCursor = 0;
+    chinese_ime_init(&m_ime);
     m_historyCount = 0;
     m_historyIndex = -1;
     for (int i = 0; i < 20; ++i) m_history[i][0] = 0;
@@ -674,33 +676,81 @@ void QIAssistant::executeCommand()
     append(m_chatMode ? "ask> " : "> ");
 }
 
-bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)
+bool QIAssistant::insertUtf8(const char *text)
 {
+    int bytes = 0;
+    if (!text) return false;
+    while (text[bytes]) ++bytes;
+    if (!bytes || m_commandLen + bytes >= (int)sizeof(m_command)) return false;
+    for (int i = m_commandLen; i >= m_commandCursor; --i)
+        m_command[i + bytes] = m_command[i];
+    for (int i = 0; i < bytes; ++i) m_command[m_commandCursor + i] = text[i];
+    m_commandCursor += bytes;
+    m_commandLen += bytes;
+    m_historyIndex = -1;
+    return true;
+}
+
+bool QIAssistant::keyPressQt(int qtKey, int unicode, int modifiers)
+{
+    if (qtKey == Qt::Key_Space && (modifiers & Qt::ControlModifier)) {
+        chinese_ime_toggle(&m_ime);
+        return true;
+    }
+    if (m_ime.enabled && m_ime.composition_len) {
+        if (qtKey == Qt::Key_Escape) { chinese_ime_clear(&m_ime); return true; }
+        if (qtKey == Qt::Key_Backspace) { chinese_ime_backspace(&m_ime); return true; }
+        if (qtKey == Qt::Key_PageUp || unicode == '-') {
+            chinese_ime_change_page(&m_ime, -1); return true;
+        }
+        if (qtKey == Qt::Key_PageDown || unicode == '=') {
+            chinese_ime_change_page(&m_ime, 1); return true;
+        }
+        if (unicode == ' ' || (unicode >= '1' && unicode <= '5')) {
+            char selected[5];
+            int slot = unicode == ' ' ? 0 : unicode - '1';
+            if (chinese_ime_select(&m_ime, slot, selected)) insertUtf8(selected);
+            return true;
+        }
+    }
+    if (m_ime.enabled && chinese_ime_input_letter(&m_ime, unicode)) return true;
     if (qtKey == Qt::Key_Return || qtKey == Qt::Key_Enter) {
         executeCommand();
         return true;
     }
     if (qtKey == Qt::Key_Backspace) {
         if (m_commandCursor > 0) {
-            for (int i = m_commandCursor - 1; i < m_commandLen - 1; ++i)
-                m_command[i] = m_command[i + 1];
-            --m_commandLen;
-            --m_commandCursor;
+            int previous = chinese_utf8_prev_offset(m_command, m_commandLen,
+                                                     m_commandCursor);
+            int removed = m_commandCursor - previous;
+            for (int i = previous; i <= m_commandLen - removed; ++i)
+                m_command[i] = m_command[i + removed];
+            m_commandLen -= removed;
+            m_commandCursor = previous;
             m_command[m_commandLen] = 0;
         }
         return true;
     }
     if (qtKey == Qt::Key_Delete) {
         if (m_commandCursor < m_commandLen) {
-            for (int i = m_commandCursor; i < m_commandLen - 1; ++i)
-                m_command[i] = m_command[i + 1];
-            --m_commandLen;
+            int next = chinese_utf8_next_offset(m_command, m_commandLen,
+                                                 m_commandCursor);
+            int removed = next - m_commandCursor;
+            for (int i = m_commandCursor; i <= m_commandLen - removed; ++i)
+                m_command[i] = m_command[i + removed];
+            m_commandLen -= removed;
             m_command[m_commandLen] = 0;
         }
         return true;
     }
-    if (qtKey == Qt::Key_Left) { if (m_commandCursor > 0) --m_commandCursor; return true; }
-    if (qtKey == Qt::Key_Right) { if (m_commandCursor < m_commandLen) ++m_commandCursor; return true; }
+    if (qtKey == Qt::Key_Left) {
+        m_commandCursor = chinese_utf8_prev_offset(m_command, m_commandLen,
+                                                    m_commandCursor); return true;
+    }
+    if (qtKey == Qt::Key_Right) {
+        m_commandCursor = chinese_utf8_next_offset(m_command, m_commandLen,
+                                                    m_commandCursor); return true;
+    }
     if (qtKey == Qt::Key_Up) {
         if (m_historyCount > 0) {
             if (m_historyIndex < 0) m_historyIndex = m_historyCount - 1;
@@ -724,12 +774,10 @@ bool QIAssistant::keyPressQt(int qtKey, int unicode, bool /*shift*/)
         } else ++m_scrollOffset;
         return true;
     }
-    if (unicode >= 32 && unicode <= 126 && m_commandLen < (int)sizeof(m_command) - 1) {
-        for (int i = m_commandLen; i > m_commandCursor; --i) m_command[i] = m_command[i - 1];
-        m_command[m_commandCursor++] = (char)unicode;
-        ++m_commandLen;
-        m_command[m_commandLen] = 0;
-        return true;
+    if (unicode >= 32) {
+        char encoded[5]; int bytes = chinese_utf8_encode((uint32_t)unicode, encoded);
+        encoded[bytes] = 0;
+        return insertUtf8(encoded);
     }
     return false;
 }
@@ -797,19 +845,21 @@ void QIAssistant::paintEvent(QPainter *painter)
     }
 
     int bodyY = m_loadActive ? 38 : 24;
-    int available = m_h - bodyY - 24;
+    int imeHeight = m_ime.enabled ? QPainter::textLineHeight() : 0;
+    int available = m_h - bodyY - 24 - imeHeight;
     int logRows = 0, logPanelHeight = 0;
     if (m_liveLogLen > 0 && available > 24) {
         /* Use the full vertical space beneath the output/header area down
          * to the command prompt; the log itself is tail-aligned in it. */
-        logRows = (available - 20) / 9;
+        logRows = (available - 24) / QPainter::textLineHeight();
         if (logRows < 1) logRows = 1;
-        logPanelHeight = 14 + logRows * 9;
+        logPanelHeight = QPainter::textLineHeight() +
+                         logRows * QPainter::textLineHeight();
     }
     int outputHeight = available - logPanelHeight;
     if (outputHeight < 0) outputHeight = 0;
     painter->setClipRect(x + 4, y + bodyY, m_w - 8, outputHeight);
-    int visible = outputHeight / 10;
+    int visible = outputHeight / QPainter::textLineHeight();
     int line = 0, skip = m_scrollOffset;
     const char *p = m_output;
     while (skip > 0 && *p) {
@@ -824,12 +874,13 @@ void QIAssistant::paintEvent(QPainter *painter)
         int len = (int)(p - start);
         char row[128];
         int copy = len < 127 ? len : 127;
+        copy = chinese_utf8_prefix(start, len, copy);
         for (int i = 0; i < copy; ++i) row[i] = start[i];
         row[copy] = 0;
         painter->setColor(0x00D0E8D0);
         painter->drawText(x + 8, py, row);
         if (*p == '\n') ++p;
-        py += 10;
+        py += QPainter::textLineHeight();
         ++line;
     }
     painter->clearClip();
@@ -840,7 +891,7 @@ void QIAssistant::paintEvent(QPainter *painter)
         int panelX = x + 4;
         /* Fill from the bottom prompt up to the start of command output;
          * unused rows above the newest log lines remain intentionally blank. */
-        int panelY = y + m_h - 24 - logPanelHeight;
+        int panelY = y + m_h - 24 - imeHeight - logPanelHeight;
         int panelW = m_w - 8;
         painter->setColor(0x0018202C);
         painter->fillRect(panelX, panelY, panelW, logPanelHeight);
@@ -859,26 +910,32 @@ void QIAssistant::paintEvent(QPainter *painter)
         for (int row = 0; row < logRows && *p; ++row) {
             char text[128]; int n = 0;
             while (*p && *p != '\n' && n < 126) text[n++] = *p++;
+            n = chinese_utf8_prefix(text, n, n);
             while (*p && *p != '\n') ++p;
             if (*p == '\n') ++p;
             text[n] = 0;
             painter->setColor(0x00B8D8A8);
-            painter->drawText(x + 8, panelY + 12 + row * 9, text);
+            painter->drawText(x + 8,
+                              panelY + QPainter::textLineHeight() +
+                              row * QPainter::textLineHeight(), text);
         }
     }
 
     painter->setColor(0x00FFFFFF);
     painter->setColor(0x0000FF80);
-    painter->drawText(x + 8, y + m_h - 14, ">");
-    /* Draw both sides explicitly so inserted characters and the caret share
-     * the same character-cell position. */
-    int commandVisible = m_commandLen < 80 ? m_commandLen : 80;
-    for (int i = 0; i < commandVisible; ++i) {
-        char ch[2] = {m_command[i], 0};
-        painter->drawText(x + 20 + i * 8, y + m_h - 14, ch);
+    int inputY = y + m_h - 14 - imeHeight;
+    painter->drawText(x + 8, inputY, ">");
+    painter->setClipRect(x + 20, inputY, m_w - 24, QPainter::textLineHeight());
+    painter->drawText(x + 20, inputY, m_command);
+    int caretX = x + 20 + painter->textWidthBytes(m_command, m_commandCursor);
+    painter->fillRect(caretX, inputY, 2, QPainter::textLineHeight() - 2);
+    painter->clearClip();
+    if (m_ime.enabled) {
+        char candidates[128];
+        painter->setColor(0x0000D8FF);
+        painter->drawText(x + 8, y + m_h - QPainter::textLineHeight(),
+                          chinese_ime_candidates(&m_ime, candidates, sizeof(candidates)));
     }
-    int caret_col = m_commandCursor < 80 ? m_commandCursor : 80;
-    painter->fillRect(x + 20 + caret_col * 8, y + m_h - 15, 2, 10);
 }
 
 QDesktopWindow *createAIAssistantApp(QDesktop *desktop)
@@ -890,8 +947,8 @@ QDesktopWindow *createAIAssistantApp(QDesktop *desktop)
     return desktop->addWindow("Hillson AI Terminal", app, 700, 420);
 }
 
-extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey, int unicode, bool shift)
+extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey, int unicode, int modifiers)
 {
     if (!widget) return false;
-    return ((QIAssistant*)widget)->keyPressQt(qtKey, unicode, shift);
+    return ((QIAssistant*)widget)->keyPressQt(qtKey, unicode, modifiers);
 }

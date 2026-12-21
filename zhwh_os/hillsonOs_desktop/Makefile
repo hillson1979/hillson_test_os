@@ -32,15 +32,22 @@ LDFLAGS = $(TARGET_ARCH) -nostdlib -static -T ts_cpp.ld
 QT_DIR   = ../qt
 USER_DIR = ../user
 LVGL_DIR = ../lvgl
+CHINESE_DIR = ../chinese
 INC_DIR  = ../include
 
 INCLUDES = -I./include -I. -I$(QT_DIR) -I$(QT_DIR)/include -I$(USER_DIR) -I$(INC_DIR) -I$(INC_DIR)/lvgl \
+	-I$(CHINESE_DIR)/include -I$(LVGL_DIR)/source -I$(LVGL_DIR)/source/src \
 	-I../ai/models/online/deepseek
 
 # Shared OS compatibility objects
 LIB_OBJS = $(USER_DIR)/libuser_nostart.o \
            $(LVGL_DIR)/string_compat.o \
-           $(LVGL_DIR)/libgcc_compat.o
+           $(LVGL_DIR)/libgcc_compat.o \
+	   $(CHINESE_DIR)/utf8.o \
+	   $(CHINESE_DIR)/pinyin.o \
+	   $(CHINESE_DIR)/pinyin_dict.o \
+	   $(CHINESE_DIR)/font_lvgl_simsun.o \
+	   $(CHINESE_DIR)/font_simsun_data.o
 
 # Qt framework objects (compiled in qt/ directory)
 QT_OBJS = $(QT_DIR)/cxx_runtime.o \
@@ -103,9 +110,15 @@ $(LVGL_DIR)/libgcc_compat.o: $(LVGL_DIR)/libgcc_compat.c
 	@echo "[CC]  $<"
 	@$(CC) $(CFLAGS) $(INCLUDES) -I$(INC_DIR)/lvgl -c $< -o $@
 
+$(CHINESE_DIR)/%.o: $(CHINESE_DIR)/%.c
+	@echo "[CC]  $<"
+	@$(CC) $(CFLAGS) $(INCLUDES) -c $< -o $@
+
 clean:
 	@echo "Cleaning..."
-	@rm -f *.o *.elf $(AI_AGENT_OBJS) $(AI_INFERENCE_OBJS)
+	@rm -f *.o *.elf $(AI_AGENT_OBJS) $(AI_INFERENCE_OBJS) \
+		$(CHINESE_DIR)/utf8.o $(CHINESE_DIR)/font_lvgl_simsun.o $(CHINESE_DIR)/font_simsun_data.o
+	@rm -f $(CHINESE_DIR)/pinyin.o $(CHINESE_DIR)/pinyin_dict.o
 	@rmdir $(AI_AGENT_BUILD) 2>/dev/null || true
 
 .PHONY: all clean

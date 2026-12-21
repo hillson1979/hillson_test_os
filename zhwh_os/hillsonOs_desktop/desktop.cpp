@@ -394,9 +394,6 @@ int main(void) {
         while (g_kbd.poll()) {
             int qtKey  = g_kbd.lastKeyCode();
             int uni    = g_kbd.lastUnicode();
-            bool isShift = g_kbd.isShift();
-            bool isCtrl  = g_kbd.isCtrl();
-            bool isAlt   = g_kbd.isAlt();
             g_lastScancode = qtKey;  // show Qt key in debug
 
             // ===== Global shortcuts =====
@@ -514,7 +511,7 @@ int main(void) {
             // Forward to focused window for text input
             // Pass Qt key code + Unicode char to the widget
             bool contentChanged = false;
-            desktop.handleQtKey(qtKey, uni, isShift, &contentChanged);
+            desktop.handleQtKey(qtKey, uni, g_kbd.lastModifiers(), &contentChanged);
             if (contentChanged) keyboardWindowRender = true;
         }
 

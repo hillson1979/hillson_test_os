@@ -11,6 +11,11 @@ from urllib.error import HTTPError, URLError
 MAGIC = b"HAI1"
 REPLY_CACHE_SECONDS = 120.0
 REPLY_CACHE_MAX = 32
+UDP_RECEIVE_SIZE = 65535
+# Keep HAI1 replies well below the Ethernet MTU.  Some Windows routes reject
+# a 1400-byte UDP payload with WSAEMSGSIZE (WinError 10040) instead of
+# fragmenting it.  The HillsonOS socket queue accepts this size comfortably.
+REPLY_PAYLOAD_MAX = 1024
 
 # DeepSeek does not run HillsonOS syscalls itself.  It requests one of these
 # names, and the OS validates and executes the registered read-only agent.
@@ -48,6 +53,21 @@ def ask(url, model, api_key, prompt, timeout):
         raise RuntimeError(f"network error: {exc}") from exc
     return str(data["choices"][0]["message"]["content"])
 
+
+def encode_reply(answer, limit=REPLY_PAYLOAD_MAX):
+    """Encode a reply without cutting a multi-byte UTF-8 character."""
+    payload = answer.encode("utf-8")
+    if len(payload) <= limit:
+        return payload, False
+    payload = payload[:limit]
+    while payload:
+        try:
+            payload.decode("utf-8")
+            break
+        except UnicodeDecodeError as exc:
+            payload = payload[:exc.start]
+    return payload, True
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--listen", default="0.0.0.0")
@@ -65,7 +85,10 @@ def main():
     print(f"DeepSeek bridge listening on {args.listen}:{args.port}", flush=True)
     while True:
         try:
-            packet, peer = udp.recvfrom(512)
+            # recvfrom(512) raises WSAEMSGSIZE on Windows for a larger UDP
+            # datagram and discards it.  Receive the complete datagram first,
+            # then enforce HAI1's request size below.
+            packet, peer = udp.recvfrom(UDP_RECEIVE_SIZE)
             request_id = (int.from_bytes(packet[4:8], "big")
                           if len(packet) >= 8 else -1)
             print(
@@ -77,6 +100,13 @@ def main():
                 print(
                     f"UDP ignored from {peer[0]}:{peer[1]}: "
                     "invalid HAI1 packet",
+                    flush=True,
+                )
+                continue
+            if len(packet) > 512:
+                print(
+                    f"UDP ignored from {peer[0]}:{peer[1]}: "
+                    f"HAI1 request too large ({len(packet)} > 512)",
                     flush=True,
                 )
                 continue
@@ -97,7 +127,7 @@ def main():
                              args.timeout)
             except Exception as exc:
                 answer = "[deepseek bridge] request failed: " + str(exc)
-            payload = answer.encode("utf-8")[:1392]
+            payload, truncated = encode_reply(answer)
             reply_packet = packet[:8] + payload
             sent = udp.sendto(reply_packet, peer)
             reply_cache[cache_key] = (now, reply_packet)
@@ -107,6 +137,7 @@ def main():
             print(
                 f"{peer[0]}:{peer[1]} request_id={request_id} "
                 f"prompt={len(packet)-8} reply={len(payload)} sent={sent} "
+                f"truncated={'yes' if truncated else 'no'} "
                 f"target={peer[0]}:{peer[1]}",
                 flush=True,
             )

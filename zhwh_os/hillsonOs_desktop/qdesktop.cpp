@@ -5,9 +5,10 @@
 #include "qdesktop.h"
 #include "qaiassistant.h"
 #include "qpainter.h"
+#include "../qt/include/qnamespace_qt.h"
 
 extern "C" void term_keyPress(void *w, int sc, bool sh);
-extern "C" void term_qtKeyPress(void *w, int qtKey, int uni, bool sh);
+extern "C" void term_qtKeyPress(void *w, int qtKey, int uni, int modifiers);
 
 QDesktop::QDesktop(int fbWidth, int fbHeight)
     : QWidget(nullptr, "desktop")
@@ -450,27 +451,28 @@ bool QDesktop::handleKey(int scancode, bool shift, bool *needRender) {
     return false;
 }
 
-bool QDesktop::handleQtKey(int qtKey, int unicode, bool shift, bool *needRender) {
+bool QDesktop::handleQtKey(int qtKey, int unicode, int modifiers, bool *needRender) {
     // Forward to focused window's content widget
     if (m_focusedWindow && m_focusedWindow->content()) {
         QWidget *content = m_focusedWindow->content();
         const char *cn = content->className();
         // Hillson AI Assistant panel
         if (cn[0] == 'Q' && cn[1] == 'I' && cn[2] == 'A') {
-            aiassistant_qtKeyPress(content, qtKey, unicode, shift);
+            aiassistant_qtKeyPress(content, qtKey, unicode, modifiers);
             *needRender = true;
             return true;
         }
         // QTerminal (check before QTextEdit — both start with "QTe")
         if (cn[0] == 'Q' && cn[1] == 'T' && cn[2] == 'e' && cn[3] == 'r') {
-            term_qtKeyPress(content, qtKey, unicode, shift);
+            term_qtKeyPress(content, qtKey, unicode, modifiers);
             *needRender = true;
             return true;
         }
         // QTextEdit
         if (cn[0] == 'Q' && cn[1] == 'T' && cn[2] == 'e') {
             extern bool qtextedit_qtKeyPress(void *editor, int qtKey, int uni, bool sh);
-            qtextedit_qtKeyPress(content, qtKey, unicode, shift);
+            qtextedit_qtKeyPress(content, qtKey, unicode,
+                                 (modifiers & Qt::ShiftModifier) != 0);
             *needRender = true;
             return true;
         }
