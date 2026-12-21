@@ -1097,9 +1097,18 @@ static int aic8800dc_connect_impl(const char *ssid, const char *password)
                 return ret;
             }
             ret = aic8800dc_dhcp_configure();
-            if (ret < 0)
-                usb_printk("aic8800dc: DHCP failed ret=%d; link remains up\n",
+            if (ret < 0) {
+                /* Do not report a usable Wi-Fi connection without an IPv4
+                 * configuration.  The old code returned success here while
+                 * leaving link_state=8, so the terminal said "connected" but
+                 * every network command subsequently failed. */
+                usb_printk("aic8800dc: DHCP failed ret=%d; connection is not usable\n",
                            ret);
+                aic8800dc_netdev.ip_addr = 0;
+                net_set_ipaddr(0);
+                aic8800dc_link_state = 9;
+                return ret;
+            }
             return 0;
         }
         if (id == 0x1805u && param_size >= 3u && param[2] == req.vif_idx) {

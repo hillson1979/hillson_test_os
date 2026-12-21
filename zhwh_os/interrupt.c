@@ -508,7 +508,21 @@ void do_irq_handler(struct trapframe *tf) {
         //        tf->eax, tf->eax, tf->ebx, tf->ecx, tf->edx);
         // printf("[syscall] eip=0x%x, esp=0x%x, cs=0x%x, ds/es/fs/gs=0x%x/0x%x/0x%x/0x%x\n",
         //        tf->eip, tf->esp, tf->cs, tf->ds, tf->es, tf->fs, tf->gs);
+        /*
+         * Long-running device syscalls (most notably Wi-Fi scan/connect) use
+         * PIT ticks for their deadlines and need USB/keyboard interrupts to
+         * continue being delivered.  The syscall gate is currently a trap
+         * gate, but low-level paths can still leave IF cleared; explicitly
+         * enabling it here makes the timeout/USB contract unambiguous.
+         *
+         * Do not enable preemption here: check_and_schedule() only switches
+         * tasks for a user-mode trap frame, while a nested IRQ sees the
+         * kernel-mode syscall frame.  We only allow the hardware IRQs to run
+         * and restore the original interrupt state before returning.
+         */
+        __asm__ volatile("sti" ::: "memory");
         syscall_dispatch(tf);
+        __asm__ volatile("cli" ::: "memory");
         return;
      }
 

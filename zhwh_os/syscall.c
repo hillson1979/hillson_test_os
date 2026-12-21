@@ -21,6 +21,7 @@
 #include "mm/user_vm.h"
 #include <kernel/rtl8188eu_wifi.h>
 #include <kernel/aic8800dc_wifi.h>
+#include <kernel/errno.h>
 #include "ebpf/ebpf_kernel.h"
 #include "tty.h"
 
@@ -1055,7 +1056,12 @@ void syscall_dispatch(struct trapframe *tf) {
             extern int xhci_probe_deferred_wifi(void);
             extern void usb_init_poll(void);
             int wifi_polls;
+            int ret;
             uint32_t wifi_start = ticks;
+
+            /* The syscall gate disables IF.  Keep timer/USB IRQs alive while
+             * the synchronous scan waits for firmware responses. */
+            __asm__ volatile("sti" ::: "memory");
 
             if (aic8800dc_wifi_status() != AIC8800DC_DETECTED) {
                 for (wifi_polls = 0; wifi_polls < 256; wifi_polls++) {
@@ -1069,11 +1075,12 @@ void syscall_dispatch(struct trapframe *tf) {
                 }
             }
             if (aic8800dc_wifi_status() == AIC8800DC_DETECTED) {
-                int ret = aic8800dc_wifi_start();
+                ret = aic8800dc_wifi_start();
                 tf->eax = ret < 0 ? ret : aic8800dc_wifi_scan();
             } else {
                 tf->eax = rtl8188eu_wifi_scan();
             }
+            __asm__ volatile("cli" ::: "memory");
             break;
         }
         case SYS_WIFI_CONNECT: {
@@ -1085,6 +1092,10 @@ void syscall_dispatch(struct trapframe *tf) {
             char kssid[33];
             char kpassword[64];
             int i;
+            int ret;
+            int aic_state;
+            extern int xhci_probe_deferred_wifi(void);
+            extern void usb_init_poll(void);
             if (!ssid || !password) { tf->eax = -1; break; }
             for (i = 0; i < 32; i++) {
                 copy_from_user(&kssid[i], &ssid[i], 1);
@@ -1096,9 +1107,33 @@ void syscall_dispatch(struct trapframe *tf) {
                 if (!kpassword[i]) break;
             }
             kpassword[i < 63 ? i : 63] = 0;
-            tf->eax = aic8800dc_wifi_status() != AIC8800DC_ABSENT ?
-                aic8800dc_wifi_connect(kssid, kpassword) :
-                rtl8188eu_wifi_connect(kssid, kpassword);
+
+            /*
+             * Connect used to select the legacy RTL path whenever the AIC
+             * adapter had not completed deferred USB enumeration yet.  That
+             * made the same command fail depending on timing.  Give the
+             * deferred probe a bounded three-second window, just as scan
+             * does, then select the driver only from the final state.
+             */
+            __asm__ volatile("sti" ::: "memory");
+            aic_state = aic8800dc_wifi_status();
+            if (aic_state == AIC8800DC_ABSENT) {
+                uint32_t start = ticks;
+                while (aic_state == AIC8800DC_ABSENT &&
+                       (uint32_t)(ticks - start) < 3u * PIT_FREQUENCY) {
+                    (void)xhci_probe_deferred_wifi();
+                    usb_init_poll();
+                    aic_state = aic8800dc_wifi_status();
+                }
+            }
+            if (aic_state == AIC8800DC_DETECTED)
+                ret = aic8800dc_wifi_connect(kssid, kpassword);
+            else if (aic_state == AIC8800DC_UNSUPPORTED)
+                ret = -ENODEV;
+            else
+                ret = rtl8188eu_wifi_connect(kssid, kpassword);
+            __asm__ volatile("cli" ::: "memory");
+            tf->eax = ret;
             for (i = 0; i < (int)sizeof(kpassword); i++) kpassword[i] = 0;
             break;
         }

@@ -753,6 +753,9 @@ void QTerminal::runBuiltin(const char *cmd) {
             else if(ret==-95)appendOutput("Associated with AP; WPA2 EAPOL handshake is pending.\n");
             else if(ret==-2)appendOutput("SSID not found.\n");
             else if(ret==-22)appendOutput("Invalid SSID or WPA2 password (8-63 characters).\n");
+            else if(ret==-110)appendOutput("Wi-Fi connection timed out; check AP, password, and DHCP.\n");
+            else if(ret==-19)appendOutput("Wi-Fi adapter is unavailable or firmware is not ready.\n");
+            else if(ret==-5)appendOutput("Wi-Fi device rejected the request or DHCP failed.\n");
             else { appendOutput("Connection failed ret="); char errbuf[16]; decstr(ret, errbuf); appendOutput(errbuf); appendOutput(". Check Wi-Fi kernel log.\n"); }
             if (captureConnectLog) {
                 m_usbLogOffset = 0;
