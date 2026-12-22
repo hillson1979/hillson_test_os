@@ -29,6 +29,10 @@ private:
     void askGranite(const char *prompt);
     void runEbpfAgent(bool automatic);
     bool insertUtf8(const char *text);
+    int outputTextWidth() const;
+    int outputVisibleRows() const;
+    int outputLineCount() const;
+    void scrollOutputToEnd();
     char m_output[8192];
     int m_outputLen;
     char m_command[192];

@@ -19,8 +19,8 @@ typedef struct chinese_glyph {
     uint8_t base_line;
 } chinese_glyph_t;
 
-/* Returns 1 when the bundled LVGL SimSun font contains codepoint, 0 when a
- * fallback/replacement glyph should be drawn by Qt-like. */
+/* The Qt-like Chinese backend uses one generated GB2312 data file.  Returns
+ * zero only when the codepoint is outside that unified font. */
 int chinese_font_get_glyph(uint32_t codepoint, uint32_t next_codepoint,
                            chinese_glyph_t *glyph);
 int chinese_font_has_glyph(uint32_t codepoint);

@@ -46,8 +46,8 @@ LIB_OBJS = $(USER_DIR)/libuser_nostart.o \
 	   $(CHINESE_DIR)/utf8.o \
 	   $(CHINESE_DIR)/pinyin.o \
 	   $(CHINESE_DIR)/pinyin_dict.o \
-	   $(CHINESE_DIR)/font_lvgl_simsun.o \
-	   $(CHINESE_DIR)/font_simsun_data.o
+	   $(CHINESE_DIR)/font_gb2312.o \
+	   $(CHINESE_DIR)/font_gb2312_data.o
 
 # Qt framework objects (compiled in qt/ directory)
 QT_OBJS = $(QT_DIR)/cxx_runtime.o \
@@ -117,7 +117,8 @@ $(CHINESE_DIR)/%.o: $(CHINESE_DIR)/%.c
 clean:
 	@echo "Cleaning..."
 	@rm -f *.o *.elf $(AI_AGENT_OBJS) $(AI_INFERENCE_OBJS) \
-		$(CHINESE_DIR)/utf8.o $(CHINESE_DIR)/font_lvgl_simsun.o $(CHINESE_DIR)/font_simsun_data.o
+		$(CHINESE_DIR)/utf8.o $(CHINESE_DIR)/font_gb2312.o \
+		$(CHINESE_DIR)/font_gb2312_data.o
 	@rm -f $(CHINESE_DIR)/pinyin.o $(CHINESE_DIR)/pinyin_dict.o
 	@rmdir $(AI_AGENT_BUILD) 2>/dev/null || true
 

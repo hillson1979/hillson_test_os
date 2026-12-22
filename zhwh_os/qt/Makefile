@@ -38,8 +38,8 @@ LIB_OBJS = $(USER_DIR)/libuser_nostart.o \
            $(LVGL_DIR)/string_compat.o \
            $(LVGL_DIR)/libgcc_compat.o \
 	   $(CHINESE_DIR)/utf8.o \
-	   $(CHINESE_DIR)/font_lvgl_simsun.o \
-	   $(CHINESE_DIR)/font_simsun_data.o
+	   $(CHINESE_DIR)/font_gb2312.o \
+	   $(CHINESE_DIR)/font_gb2312_data.o
 
 # Qt framework core objects
 QT_OBJS = cxx_runtime.o qobject.o qpainter.o qwidget.o
@@ -106,7 +106,7 @@ $(CHINESE_DIR)/%.o: $(CHINESE_DIR)/%.c
 
 clean:
 	@echo "Cleaning..."
-	@rm -f *.o *.elf $(CHINESE_DIR)/utf8.o $(CHINESE_DIR)/font_lvgl_simsun.o \
-		$(CHINESE_DIR)/font_simsun_data.o
+	@rm -f *.o *.elf $(CHINESE_DIR)/utf8.o $(CHINESE_DIR)/font_gb2312.o \
+		$(CHINESE_DIR)/font_gb2312_data.o
 
 .PHONY: all clean

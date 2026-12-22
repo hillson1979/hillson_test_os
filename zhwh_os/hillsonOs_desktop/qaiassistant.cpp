@@ -22,6 +22,65 @@ static int text_equal(const char *a, const char *b);
 static int orch_status_agent(const char *input, char *out, uint32_t cap);
 static int orch_diagnostic_agent(const char *input, char *out, uint32_t cap);
 
+#define AI_DISPLAY_ROW_BYTES 512
+
+/* Return the start of the next visual row.  A visual row ends either at an
+ * explicit newline or when the next complete UTF-8 codepoint would cross the
+ * available pixel width.  Keeping wrapping here (rather than truncating a
+ * byte buffer in paintEvent) guarantees that no UTF-8 sequence is split and
+ * that every byte is eventually displayed. */
+static const char *ai_next_visual_row(const char *text, int max_pixels,
+                                      char *row, int row_capacity)
+{
+    const char *p = text;
+    int pixels = 0;
+    int bytes = 0;
+
+    if (row && row_capacity > 0) row[0] = 0;
+    if (!text || !*text) return text;
+    if (max_pixels < 8) max_pixels = 8;
+
+    while (*p) {
+        uint32_t codepoint;
+        int available = 0;
+        int used;
+        int glyph_width;
+
+        if (*p == '\n') {
+            ++p;
+            break;
+        }
+        while (available < 4 && p[available]) ++available;
+        used = chinese_utf8_decode(p, available, &codepoint);
+        if (used <= 0) used = 1;
+        glyph_width = (codepoint >= 32u && codepoint <= 126u) ? 8 : 16;
+
+        if (pixels > 0 && pixels + glyph_width > max_pixels) break;
+        if (row && bytes + used >= row_capacity) break;
+        if (row) {
+            for (int i = 0; i < used; ++i) row[bytes + i] = p[i];
+        }
+        bytes += used;
+        pixels += glyph_width;
+        p += used;
+    }
+    if (row && row_capacity > 0) row[bytes] = 0;
+    return p;
+}
+
+static int ai_visual_row_count(const char *text, int max_pixels)
+{
+    int rows = 0;
+    const char *p = text;
+    while (p && *p) {
+        const char *next = ai_next_visual_row(p, max_pixels, 0, 0);
+        if (!next || next <= p) break;
+        p = next;
+        ++rows;
+    }
+    return rows;
+}
+
 /* Local GGUF inference was removed.  Keep the UI commands explicit instead
  * of retaining a link-time dependency on the deleted inference module. */
 static int ai_inference_model_is_loaded(void) { return 0; }
@@ -354,9 +413,40 @@ void QIAssistant::append(const char *s)
         m_output[m_outputLen++] = *s++;
     }
     m_output[m_outputLen] = 0;
-    int lines = 1;
-    for (int i = 0; i < m_outputLen; ++i) if (m_output[i] == '\n') ++lines;
-    int visible = (m_h > 30) ? (m_h - 42) / 10 : 1;
+    scrollOutputToEnd();
+}
+
+int QIAssistant::outputTextWidth() const
+{
+    int width = m_w - 16;
+    return width > 8 ? width : 8;
+}
+
+int QIAssistant::outputVisibleRows() const
+{
+    int body_y = m_loadActive ? 38 : 24;
+    int ime_height = m_ime.enabled ? QPainter::textLineHeight() : 0;
+    int available = m_h - body_y - 24 - ime_height;
+    int log_panel_height = 0;
+    if (m_liveLogLen > 0 && available > 24) {
+        int log_rows = (available - 24) / QPainter::textLineHeight();
+        if (log_rows < 1) log_rows = 1;
+        log_panel_height = (log_rows + 1) * QPainter::textLineHeight();
+    }
+    int output_height = available - log_panel_height;
+    if (output_height < 0) output_height = 0;
+    return output_height / QPainter::textLineHeight();
+}
+
+int QIAssistant::outputLineCount() const
+{
+    return ai_visual_row_count(m_output, outputTextWidth());
+}
+
+void QIAssistant::scrollOutputToEnd()
+{
+    int lines = outputLineCount();
+    int visible = outputVisibleRows();
     m_scrollOffset = lines > visible ? lines - visible : 0;
 }
 
@@ -874,26 +964,27 @@ void QIAssistant::paintEvent(QPainter *painter)
     if (outputHeight < 0) outputHeight = 0;
     painter->setClipRect(x + 4, y + bodyY, m_w - 8, outputHeight);
     int visible = outputHeight / QPainter::textLineHeight();
+    int totalLines = outputLineCount();
+    int maxScroll = totalLines > visible ? totalLines - visible : 0;
+    if (m_scrollOffset > maxScroll) m_scrollOffset = maxScroll;
+    if (m_scrollOffset < 0) m_scrollOffset = 0;
     int line = 0, skip = m_scrollOffset;
     const char *p = m_output;
     while (skip > 0 && *p) {
-        while (*p && *p != '\n') ++p;
-        if (*p == '\n') ++p;
+        const char *next = ai_next_visual_row(p, outputTextWidth(), 0, 0);
+        if (!next || next <= p) break;
+        p = next;
         --skip;
     }
     int py = y + bodyY + 2;
     while (*p && line < visible) {
-        const char *start = p;
-        while (*p && *p != '\n') ++p;
-        int len = (int)(p - start);
-        char row[128];
-        int copy = len < 127 ? len : 127;
-        copy = chinese_utf8_prefix(start, len, copy);
-        for (int i = 0; i < copy; ++i) row[i] = start[i];
-        row[copy] = 0;
+        char row[AI_DISPLAY_ROW_BYTES];
+        const char *next = ai_next_visual_row(p, outputTextWidth(), row,
+                                              sizeof(row));
+        if (!next || next <= p) break;
         painter->setColor(0x00D0E8D0);
         painter->drawText(x + 8, py, row);
-        if (*p == '\n') ++p;
+        p = next;
         py += QPainter::textLineHeight();
         ++line;
     }
@@ -913,21 +1004,20 @@ void QIAssistant::paintEvent(QPainter *painter)
         painter->drawText(x + 8, panelY + 2, "Live AI log (latest):");
 
         const char *p = m_liveLog;
-        int lines = 0;
-        while (*p) { if (*p++ == '\n') ++lines; }
-        if (m_liveLogLen > 0 && m_liveLog[m_liveLogLen - 1] != '\n') ++lines;
+        int lines = ai_visual_row_count(m_liveLog, outputTextWidth());
         int skipLines = lines - logRows;
-        p = m_liveLog;
         while (skipLines > 0 && *p) {
-            if (*p++ == '\n') --skipLines;
+            const char *next = ai_next_visual_row(p, outputTextWidth(), 0, 0);
+            if (!next || next <= p) break;
+            p = next;
+            --skipLines;
         }
         for (int row = 0; row < logRows && *p; ++row) {
-            char text[128]; int n = 0;
-            while (*p && *p != '\n' && n < 126) text[n++] = *p++;
-            n = chinese_utf8_prefix(text, n, n);
-            while (*p && *p != '\n') ++p;
-            if (*p == '\n') ++p;
-            text[n] = 0;
+            char text[AI_DISPLAY_ROW_BYTES];
+            const char *next = ai_next_visual_row(p, outputTextWidth(), text,
+                                                  sizeof(text));
+            if (!next || next <= p) break;
+            p = next;
             painter->setColor(0x00B8D8A8);
             painter->drawText(x + 8,
                               panelY + QPainter::textLineHeight() +
