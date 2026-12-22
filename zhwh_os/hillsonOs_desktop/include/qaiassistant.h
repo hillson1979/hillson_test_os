@@ -53,6 +53,7 @@ private:
     bool m_remotePending;
     int m_remoteToolCalls;
     uint32_t m_remoteLastPoll;
+    char m_remoteOriginalPrompt[192];
 };
 
 extern "C" bool aiassistant_qtKeyPress(void *widget, int qtKey,

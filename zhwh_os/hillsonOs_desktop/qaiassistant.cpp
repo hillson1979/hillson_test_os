@@ -81,6 +81,27 @@ static int ai_visual_row_count(const char *text, int max_pixels)
     return rows;
 }
 
+static int ai_log_rows_for_layout(int available, int has_log,
+                                  int load_active)
+{
+    int line_height = QPainter::textLineHeight();
+    int total_rows;
+    int output_rows;
+    int log_rows;
+
+    if (!has_log || available <= line_height + 5) return 0;
+    total_rows = available / line_height;
+    if (total_rows < 3) return 1;
+
+    /* During model loading the trace is the primary content.  During normal
+     * chat reserve half of the body for wrapped assistant output, otherwise
+     * the live-log panel would leave only one visible response row. */
+    output_rows = load_active ? 1 : total_rows / 2;
+    if (!load_active && output_rows < 4) output_rows = 4;
+    log_rows = total_rows - output_rows - 1; /* one row is the log heading */
+    return log_rows > 0 ? log_rows : 1;
+}
+
 /* Local GGUF inference was removed.  Keep the UI commands explicit instead
  * of retaining a link-time dependency on the deleted inference module. */
 static int ai_inference_model_is_loaded(void) { return 0; }
@@ -260,6 +281,7 @@ QIAssistant::QIAssistant(QWidget *parent, const char *name)
     m_remotePending = false;
     m_remoteToolCalls = 0;
     m_remoteLastPoll = time_seconds();
+    m_remoteOriginalPrompt[0] = 0;
     m_liveLog[0] = 0;
     m_output[0] = 0;
     m_command[0] = 0;
@@ -347,7 +369,7 @@ int QIAssistant::periodicAgent()
                 char agent_name[32];
                 if (ai_find_agent_call(answer, agent_name, sizeof(agent_name))) {
                     char agent_result[AI_ORCH_RESULT_MAX];
-                    char continuation[256];
+                    char continuation[504];
                     if (m_remoteToolCalls >= 3) {
                         appendLine("[Agent] Tool-call limit reached; no additional action was run.");
                     } else if (ai_run_remote_agent(agent_name, agent_result,
@@ -364,6 +386,14 @@ int QIAssistant::periodicAgent()
                         for (int i = 0; agent_result[i] &&
                              n < (int)sizeof(continuation) - 1; ++i)
                             continuation[n++] = agent_result[i];
+                        prefix = "\nAnswer the original request in its requested "
+                                 "language (default: Simplified Chinese)."
+                                 "\nOriginal user request: ";
+                        while (*prefix && n < (int)sizeof(continuation) - 1)
+                            continuation[n++] = *prefix++;
+                        for (int i = 0; m_remoteOriginalPrompt[i] &&
+                             n < (int)sizeof(continuation) - 1; ++i)
+                            continuation[n++] = m_remoteOriginalPrompt[i];
                         continuation[n] = 0;
                         uint32_t request_id = ++g_aiRequestId;
                         rc = deepseek_api_begin(g_aiGatewayIP, AI_GATEWAY_PORT,
@@ -428,9 +458,9 @@ int QIAssistant::outputVisibleRows() const
     int ime_height = m_ime.enabled ? QPainter::textLineHeight() : 0;
     int available = m_h - body_y - 24 - ime_height;
     int log_panel_height = 0;
-    if (m_liveLogLen > 0 && available > 24) {
-        int log_rows = (available - 24) / QPainter::textLineHeight();
-        if (log_rows < 1) log_rows = 1;
+    int log_rows = ai_log_rows_for_layout(available, m_liveLogLen > 0,
+                                          m_loadActive);
+    if (log_rows > 0) {
         log_panel_height = (log_rows + 1) * QPainter::textLineHeight();
     }
     int output_height = available - log_panel_height;
@@ -563,6 +593,13 @@ void QIAssistant::askGranite(const char *prompt)
         appendLine("[API] A DeepSeek request is already in progress.");
         return;
     }
+    int originalLen = 0;
+    while (prompt[originalLen] &&
+           originalLen < (int)sizeof(m_remoteOriginalPrompt) - 1) {
+        m_remoteOriginalPrompt[originalLen] = prompt[originalLen];
+        ++originalLen;
+    }
+    m_remoteOriginalPrompt[originalLen] = 0;
     int rc = deepseek_api_begin(g_aiGatewayIP, AI_GATEWAY_PORT,
                                 ++g_aiRequestId, prompt);
     if (rc < 0) {
@@ -907,6 +944,7 @@ bool QIAssistant::refreshLiveLog()
     for (int i = 0; i < n; ++i) m_liveLog[i] = snapshot[i];
     m_liveLog[n] = 0;
     m_liveLogLen = n;
+    scrollOutputToEnd();
     return true;
 }
 
@@ -951,12 +989,10 @@ void QIAssistant::paintEvent(QPainter *painter)
     int bodyY = m_loadActive ? 38 : 24;
     int imeHeight = m_ime.enabled ? QPainter::textLineHeight() : 0;
     int available = m_h - bodyY - 24 - imeHeight;
-    int logRows = 0, logPanelHeight = 0;
-    if (m_liveLogLen > 0 && available > 24) {
-        /* Use the full vertical space beneath the output/header area down
-         * to the command prompt; the log itself is tail-aligned in it. */
-        logRows = (available - 24) / QPainter::textLineHeight();
-        if (logRows < 1) logRows = 1;
+    int logRows = ai_log_rows_for_layout(available, m_liveLogLen > 0,
+                                         m_loadActive);
+    int logPanelHeight = 0;
+    if (logRows > 0) {
         logPanelHeight = QPainter::textLineHeight() +
                          logRows * QPainter::textLineHeight();
     }
