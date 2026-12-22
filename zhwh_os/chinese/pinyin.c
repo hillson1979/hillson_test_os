@@ -1,22 +1,16 @@
 #include "include/chinese_ime.h"
+#include "include/chinese_pinyin_dict.h"
 #include "include/chinese_utf8.h"
-
-typedef struct {
-    const char * const py;
-    const char * const py_mb;
-} lv_pinyin_dict_t;
-
-extern lv_pinyin_dict_t lv_ime_pinyin_def_dict[];
 
 static const char *find_candidates(const chinese_ime_t *ime)
 {
     int i, j;
     if (!ime || !ime->composition_len) return 0;
-    for (i = 0; lv_ime_pinyin_def_dict[i].py; ++i) {
-        const char *py = lv_ime_pinyin_def_dict[i].py;
+    for (i = 0; chinese_pinyin_dict[i].pinyin; ++i) {
+        const char *py = chinese_pinyin_dict[i].pinyin;
         for (j = 0; j < ime->composition_len && py[j] == ime->composition[j]; ++j) {}
         if (j == ime->composition_len && !py[j])
-            return lv_ime_pinyin_def_dict[i].py_mb;
+            return chinese_pinyin_dict[i].candidates;
     }
     return 0;
 }
