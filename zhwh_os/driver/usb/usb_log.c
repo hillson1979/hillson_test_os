@@ -193,6 +193,11 @@ int usb_printk(const char *fmt, ...) {
 
 /* usb_log_flush_udp — batch send after USB init */
 void usb_log_flush_udp(void) {
+    /* No implicit remote destination is permitted.  USB logs are sent only
+     * by an explicit command that supplies a destination address. */
+    printf("[usb_log] UDP flush skipped: no destination configured\n");
+    return;
+#if 0
     net_device_t *dev = net_device_get("eth0");
     if (!dev) { printf("[usb_log] no eth0\n"); return; }
     usb_log_snapshot();
@@ -201,7 +206,8 @@ void usb_log_flush_udp(void) {
     if (len <= 0) return;
     for (int off = 0; off < len; off += 1400) {
         int chunk = (len - off > 1400) ? 1400 : (len - off);
-        udp_output(dev, 0xC0A80091, 9999, 50000, (uint8_t*)(buf+off), chunk);
+        udp_output(dev, 0, 9999, 50000, (uint8_t*)(buf+off), chunk);
     }
     printf("[usb_log] flushed %d bytes UDP via %s\n", len, dev->name);
+#endif
 }

@@ -1178,8 +1178,8 @@ int e1000_loopback_test(void) {
     ip->ip_off = 0;  // 片偏移
     ip->ip_ttl = 64;
     ip->ip_proto = IPPROTO_ICMP;
-    ip->ip_src = htonl(0xC0A80101);  // 192.168.1.1
-    ip->ip_dst = htonl(0xC0A80101);
+    ip->ip_src = htonl(e1000_dev.ip_addr);
+    ip->ip_dst = htonl(e1000_dev.ip_addr);
 
     // ICMP 头 (Echo Request)
     icmp_hdr_t *icmp = (icmp_hdr_t *)(test_packet + ETH_HDR_LEN + 20);
@@ -1441,8 +1441,8 @@ int e1000_loopback_test_interrupt(void) {
     ip->ip_off = 0;  // 片偏移
     ip->ip_ttl = 64;
     ip->ip_proto = IPPROTO_ICMP;
-    ip->ip_src = htonl(0xC0A80001);  // 192.168.0.1
-    ip->ip_dst = htonl(0xC0A80001);
+    ip->ip_src = htonl(e1000_dev.ip_addr);
+    ip->ip_dst = htonl(e1000_dev.ip_addr);
 
     // ICMP 头 (Echo Request)
     icmp_hdr_t *icmp = (icmp_hdr_t *)(test_packet + ETH_HDR_LEN + 20);

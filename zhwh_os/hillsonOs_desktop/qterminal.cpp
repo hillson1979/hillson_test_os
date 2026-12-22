@@ -269,10 +269,11 @@ bool QTerminal::drainTtyOutput() {
 bool QTerminal::periodic() {
     bool output_changed = false;
 
+    /* Always make one bounded network progress step.  ARP replies and queued
+     * packets must progress even when the terminal UDP server is disabled. */
+    net_poll_rx_step();
+
     if (m_udpServerSocket >= 0) {
-        /* The Wi-Fi driver needs bounded cooperative RX progress.  This
-         * syscall performs one small step and never waits for a packet. */
-        net_poll_rx_step();
         output_changed = pollUdpServer() || output_changed;
     }
 

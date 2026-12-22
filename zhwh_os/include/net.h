@@ -274,6 +274,8 @@ extern uint8_t eth_broadcast[ETH_ALEN];
 int net_set_ipaddr(uint32_t ip);
 int net_set_netmask(uint32_t netmask);
 int net_set_gateway(uint32_t gateway);
+int net_device_set_ipv4(net_device_t *dev, uint32_t ip, uint32_t netmask,
+                        uint32_t gateway);
 
 // ==================== 802.11 WiFi 帧 ====================
 

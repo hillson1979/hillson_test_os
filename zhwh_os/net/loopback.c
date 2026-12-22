@@ -91,8 +91,8 @@ int loopback_send_test(void) {
     ip->ip_len = htons(20 + 8);  // IP header + ICMP header
     ip->ip_ttl = IP_TTL;
     ip->ip_proto = IPPROTO_ICMP;
-    ip->ip_src = htonl(0xC0A80101);  // 192.168.1.1
-    ip->ip_dst = htonl(0xC0A80101);  // 192.168.1.1
+    ip->ip_src = htonl(loopback_dev.ip_addr);
+    ip->ip_dst = htonl(loopback_dev.ip_addr);
 
     // 填充ICMP头部（Echo Request）
     icmp_hdr_t *icmp = (icmp_hdr_t *)(frame + ETH_HDR_LEN + 20);

@@ -45,10 +45,11 @@ static arp_pending_packet_t arp_pending[ARP_PENDING_MAX];
 // 网络统计
 net_stats_t net_stats;
 
-// 本机IP配置（192.168.0.x 网段）
-uint32_t local_ip = 0xC0A8000F;  // 192.168.0.15（全局变量）
-static uint32_t netmask = 0xFFFFFF00;   // 255.255.255.0
-static uint32_t gateway = 0xC0A80001;   // 192.168.0.1 (网关)
+/* IPv4 configuration starts empty.  DHCP or an explicit configuration
+ * command is the only source of an address, mask and gateway. */
+uint32_t local_ip = 0;
+static uint32_t netmask = 0;
+static uint32_t gateway = 0;
 
 // ====== UDP 接收缓冲区（用于用户态接收） ======
 #define UDP_RX_BUF_SIZE  (200 * 1024)  // 200KB，足够容纳一帧 JPEG
@@ -94,11 +95,7 @@ void net_init(void) {
     /* No hard-coded neighbour is installed at boot. */
 
     printf("[net] Network stack initialized\n");
-    printf("[net] Local IP: %d.%d.%d.%d\n",
-           (local_ip >> 24) & 0xFF,
-           (local_ip >> 16) & 0xFF,
-           (local_ip >> 8) & 0xFF,
-           local_ip & 0xFF);
+    printf("[net] IPv4 configuration: unconfigured (waiting for DHCP or explicit setup)\n");
 }
 
 /**
@@ -110,9 +107,8 @@ int net_device_register(net_device_t *dev) {
         return -1;
     }
 
-    dev->ip_addr = local_ip;
-    dev->netmask = netmask;
-    dev->gateway = gateway;  // 设置网关
+    /* Do not copy another interface's configuration into a newly registered
+     * device.  The driver/DHCP client owns these per-interface fields. */
     dev->mtu = ETH_MTU;
 
     net_devices[num_devices++] = dev;
@@ -183,9 +179,19 @@ static int is_valid_eth_type(uint16_t eth_type) {
  * @brief 接收数据包
  */
 int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
+    if (!dev || !data || len < ETH_HDR_LEN) {
+        net_stats.rx_errors++;
+        return -1;
+    }
+
     // 🔥 解析以太网帧头
     eth_hdr_t *eth = (eth_hdr_t *)data;
     uint16_t eth_type = ntohs(eth->eth_type);
+
+    if (eth_type == ETH_P_IP && len < ETH_HDR_LEN + sizeof(ip_hdr_t)) {
+        net_stats.rx_errors++;
+        return -1;
+    }
 
     // 🔥🔥 过滤：检查是否是有效的以太网类型
     if (!is_valid_eth_type(eth_type)) {
@@ -214,11 +220,10 @@ int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
            eth->eth_dst[0], eth->eth_dst[1], eth->eth_dst[2],
            eth->eth_dst[3], eth->eth_dst[4], eth->eth_dst[5]);
 
-    // 显示我们的 MAC 用于对比
-    extern uint8_t local_mac[ETH_ALEN];
+    // 显示接收接口的 MAC 用于对比
     printf("%02x:%02x:%02x:%02x:%02x:%02x)\n",
-           local_mac[0], local_mac[1], local_mac[2],
-           local_mac[3], local_mac[4], local_mac[5]);
+           dev->mac_addr[0], dev->mac_addr[1], dev->mac_addr[2],
+           dev->mac_addr[3], dev->mac_addr[4], dev->mac_addr[5]);
 
     printf("[net]   src MAC: %02x:%02x:%02x:%02x:%02x:%02x",
            eth->eth_src[0], eth->eth_src[1], eth->eth_src[2],
@@ -249,12 +254,6 @@ int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
     printf("\n");
     SET_COLOR_GREEN();
 
-    if (!dev || !data || len < ETH_HDR_LEN) {
-        //printf("[net] ERROR: Invalid parameters! dev=%p, data=%p, len=%d\n", dev, data, len);
-        net_stats.rx_errors++;
-        return -1;
-    }
-
     // 🔥🔥 过滤：检查目标 MAC 是否匹配本机（广播、多播、本机 MAC）
     // 检查广播 MAC (FF:FF:FF:FF:FF:FF)
     if (eth->eth_dst[0] == 0xFF && eth->eth_dst[1] == 0xFF &&
@@ -263,7 +262,7 @@ int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
         printf("[net] RX: Broadcast packet\n");
     }
     // 检查本机 MAC（使用全局 local_mac）
-    else if (memcmp(eth->eth_dst, local_mac, ETH_ALEN) == 0) {
+    else if (memcmp(eth->eth_dst, dev->mac_addr, ETH_ALEN) == 0) {
         printf("[net] RX: Unicast to us\n");
     }
     // 多播 MAC（01:00:5E 开头或 33:33 开头）
@@ -281,7 +280,7 @@ int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
         ip_hdr_t *ip = (ip_hdr_t *)(data + sizeof(eth_hdr_t));
 
         uint32_t dst_ip = ntohl(ip->ip_dst);
-        uint32_t our_ip = local_ip;  // ✅ local_ip 已经是主机字节序
+        uint32_t our_ip = dev->ip_addr;
 
         // printf("[net] RX: dst IP=%d.%d.%d.%d, our IP=%d.%d.%d.%d\n",
         //        (dst_ip >> 24) & 0xFF, (dst_ip >> 16) & 0xFF,
@@ -293,7 +292,7 @@ int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
         /* During DHCP the interface has no address yet; accept both
          * broadcast and the offered unicast address so the UDP layer can
          * deliver the lease response. */
-        if (local_ip != 0 && dst_ip != our_ip && dst_ip != 0xFFFFFFFF) {
+        if (our_ip != 0 && dst_ip != our_ip && dst_ip != 0xFFFFFFFF) {
             //printf("[net] RX: NOT for us (dst IP != our IP), dropping\n");
             return 0;  // 不是错误，只是不是给我们的
         }
@@ -511,6 +510,11 @@ int ip_input(net_device_t *dev, uint8_t *data, uint32_t len) {
 int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
               uint8_t *data, uint32_t len) {
     if (!dev || !data || sizeof(ip_hdr_t) + len > ETH_MTU) return -1;
+    if (!dev->ip_addr || !dev->netmask) {
+        printf("[net] ERROR: interface %s has no IPv4 configuration\n",
+               dev->name);
+        return -1;
+    }
     printf("[net] IP output: dst=%d.%d.%d.%d, proto=%d, len=%d\n",
            (dst_ip >> 24) & 0xFF, (dst_ip >> 16) & 0xFF,
            (dst_ip >> 8) & 0xFF, dst_ip & 0xFF, protocol, len);
@@ -1041,7 +1045,7 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
     }
 
     arp_hdr_t *arp = (arp_hdr_t *)data;
-    uint32_t interface_ip = (dev && dev->ip_addr) ? dev->ip_addr : local_ip;
+    uint32_t interface_ip = dev ? dev->ip_addr : 0;
     const uint8_t *interface_mac = dev ? dev->mac_addr : local_mac;
 
     printf("[net] ARP: op=%d\n", ntohs(arp->arp_op));
@@ -1065,7 +1069,6 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
     // 处理ARP请求
     if (ntohs(arp->arp_op) == ARPOP_REQUEST) {
         // 🔥 检查是否询问我们的IP（使用全局 local_ip）
-        extern uint32_t local_ip;
         uint32_t tpa = ntohl(arp->arp_tpa);  // 🔥 转换为主机字节序
 
         if (tpa == interface_ip) {
@@ -1129,7 +1132,7 @@ int arp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
  * @brief 处理 ARP Request（别人问我"谁是某 IP"）
  */
 void arp_handle_request(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
-    uint32_t interface_ip = (dev && dev->ip_addr) ? dev->ip_addr : local_ip;
+    uint32_t interface_ip = dev ? dev->ip_addr : 0;
     const uint8_t *interface_mac = dev ? dev->mac_addr : local_mac;
 
     // 🔍 调试：打印完整的 ARP request 包内容
@@ -1322,7 +1325,7 @@ int arp_cache_set_static(uint32_t ip, const uint8_t *mac) {
 }
 
 int arp_resolve(net_device_t *dev, uint32_t ip) {
-    if (!dev || !ip) return -1;
+    if (!dev || !ip || !dev->ip_addr) return -1;
     if (arp_cache_lookup(ip)) return 1;
     arp_send_request(dev, ip);
     return 0;
@@ -1334,8 +1337,8 @@ int arp_resolve(net_device_t *dev, uint32_t ip) {
 void arp_send_request(net_device_t *dev, uint32_t target_ip) {
     uint32_t interface_ip;
     const uint8_t *interface_mac;
-    if (!dev || !dev->send) return;
-    interface_ip = dev->ip_addr ? dev->ip_addr : local_ip;
+    if (!dev || !dev->send || !dev->ip_addr || !target_ip) return;
+    interface_ip = dev->ip_addr;
     interface_mac = dev->mac_addr;
     uint8_t buf[64];
     memset(buf, 0, sizeof(buf));
@@ -1372,7 +1375,7 @@ void arp_send_request(net_device_t *dev, uint32_t target_ip) {
  * @brief 处理 ARP Reply（别人告诉我"某 IP 的 MAC 是多少"）
  */
 void arp_handle_reply(net_device_t *dev, eth_hdr_t *eth, arp_hdr_t *arp) {
-    uint32_t interface_ip = (dev && dev->ip_addr) ? dev->ip_addr : local_ip;
+    uint32_t interface_ip = dev ? dev->ip_addr : 0;
 
     // 🔥 验证：ARP reply 的目标必须是我们
     if (ntohl(arp->arp_tpa) != interface_ip) {
@@ -1693,9 +1696,11 @@ int net_set_ipaddr(uint32_t ip) {
            (ip >> 24) & 0xFF, (ip >> 16) & 0xFF,
            (ip >> 8) & 0xFF, ip & 0xFF);
 
-    // 更新所有设备的IP
+    /* Legacy global setter: never overwrite the protocol-defined loopback
+     * address.  New DHCP code should use net_device_set_ipv4(). */
     for (int i = 0; i < num_devices; i++) {
-        net_devices[i]->ip_addr = ip;
+        if (net_devices[i] && strcmp(net_devices[i]->name, "lo") != 0)
+            net_devices[i]->ip_addr = ip;
     }
 
     return 0;
@@ -1711,7 +1716,8 @@ int net_set_netmask(uint32_t mask) {
            (mask >> 8) & 0xFF, mask & 0xFF);
 
     for (int i = 0; i < num_devices; i++) {
-        net_devices[i]->netmask = mask;
+        if (net_devices[i] && strcmp(net_devices[i]->name, "lo") != 0)
+            net_devices[i]->netmask = mask;
     }
 
     return 0;
@@ -1726,11 +1732,36 @@ int net_set_gateway(uint32_t gw) {
            (gw >> 24) & 0xFF, (gw >> 16) & 0xFF,
            (gw >> 8) & 0xFF, gw & 0xFF);
 
-    // 更新所有设备的网关
     for (int i = 0; i < num_devices; i++) {
-        net_devices[i]->gateway = gw;
+        if (net_devices[i] && strcmp(net_devices[i]->name, "lo") != 0)
+            net_devices[i]->gateway = gw;
     }
 
+    return 0;
+}
+
+int net_device_set_ipv4(net_device_t *dev, uint32_t ip, uint32_t mask,
+                        uint32_t gw) {
+    if (!dev || strcmp(dev->name, "lo") == 0) return -1;
+
+    dev->ip_addr = ip;
+    dev->netmask = mask;
+    dev->gateway = gw;
+
+    /* Keep the legacy accessors synchronized with the most recently
+     * configured external interface without copying it to other devices. */
+    local_ip = ip;
+    netmask = mask;
+    gateway = gw;
+
+    printf("[net] %s IPv4=%d.%d.%d.%d mask=%d.%d.%d.%d gateway=%d.%d.%d.%d\n",
+           dev->name,
+           (ip >> 24) & 255, (ip >> 16) & 255,
+           (ip >> 8) & 255, ip & 255,
+           (mask >> 24) & 255, (mask >> 16) & 255,
+           (mask >> 8) & 255, mask & 255,
+           (gw >> 24) & 255, (gw >> 16) & 255,
+           (gw >> 8) & 255, gw & 255);
     return 0;
 }
 

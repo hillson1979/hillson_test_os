@@ -639,9 +639,10 @@ int atheros_init(void) {
     memset(&atheros_dev, 0, sizeof(atheros_dev));
     strcpy(atheros_dev.name, "wlan0");
     memcpy(atheros_dev.mac_addr, atheros_priv.mac_addr, ETH_ALEN);
-    atheros_dev.ip_addr = 0xC0A85816;  // 192.168.88.22（你的 WiFi IP）
-    atheros_dev.netmask = 0xFFFFFF00; // 255.255.255.0
-    atheros_dev.gateway = 0xC0A858CB;  // 192.168.88.203（你的 DNS）
+    /* IPv4 remains unconfigured until DHCP or explicit configuration. */
+    atheros_dev.ip_addr = 0;
+    atheros_dev.netmask = 0;
+    atheros_dev.gateway = 0;
     atheros_dev.mtu = 1500;
     atheros_dev.priv = &atheros_priv;
     atheros_dev.send = atheros_send;
