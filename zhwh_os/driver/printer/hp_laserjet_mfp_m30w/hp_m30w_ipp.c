@@ -103,19 +103,80 @@ static uint32_t build_ipp(uint8_t *out, const char *printer_uri)
     return at;
 }
 
-static int response_ok(const uint8_t *data, int length)
+static uint8_t ascii_lower(uint8_t c)
+{
+    return (c >= 'A' && c <= 'Z') ? (uint8_t)(c + ('a' - 'A')) : c;
+}
+
+static int range_contains_ci(const uint8_t *data, int start, int end,
+                             const char *text)
+{
+    int i, j;
+    for (i = start; i < end; ++i) {
+        for (j = 0; text[j] && i + j < end; ++j)
+            if (ascii_lower(data[i + j]) != ascii_lower((uint8_t)text[j]))
+                break;
+        if (!text[j]) return 1;
+    }
+    return 0;
+}
+
+static int hex_value(uint8_t c)
+{
+    c = ascii_lower(c);
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+/* Returns 0 for an IPP success, 1 for an IPP error, -1 for an invalid HTTP
+ * response, -2 when another TCP segment is required, and -3 for malformed
+ * chunked framing. */
+static int response_ipp_status(const uint8_t *data, int length,
+                               uint8_t *major, uint8_t *minor,
+                               uint16_t *status)
 {
     int body = -1, i;
-    if (length < 12 || data[0] != 'H' || data[9] != '2' || data[10] != '0' || data[11] != '0')
-        return -1;
-    for (i = 0; i + 3 < length; ++i)
-        if (data[i] == '\r' && data[i+1] == '\n' && data[i+2] == '\r' && data[i+3] == '\n') {
-            body = i + 4; break;
+
+    if (length < 12) return -2;
+    if (data[0] != 'H' || data[1] != 'T' || data[2] != 'T' ||
+        data[3] != 'P' || data[9] != '2' || data[10] != '0' ||
+        data[11] != '0') return -1;
+    for (i = 0; i + 3 < length; ++i) {
+        if (data[i] == '\r' && data[i + 1] == '\n' &&
+            data[i + 2] == '\r' && data[i + 3] == '\n') {
+            body = i + 4;
+            break;
         }
-    if (body < 0 || body + 4 > length) return -2;
-    /* IPP successful-ok and successful-ok-ignored-or-substituted-attributes. */
-    if (data[body + 2] != 0 || data[body + 3] > 1) return -3;
-    return 0;
+    }
+    if (body < 0) return -2;
+
+    if (range_contains_ci(data, 0, body, "transfer-encoding: chunked")) {
+        int chunk_size = 0, digits = 0, value;
+        i = body;
+        while (i < length && data[i] != '\r' && data[i] != ';') {
+            value = hex_value(data[i++]);
+            if (value < 0) return -3;
+            chunk_size = chunk_size * 16 + value;
+            digits++;
+        }
+        if (!digits) return -3;
+        if (i >= length) return -2;
+        if (data[i] == ';') {
+            while (i < length && data[i] != '\r') ++i;
+            if (i >= length) return -2;
+        }
+        if (i + 1 >= length) return -2;
+        if (data[i] != '\r' || data[i + 1] != '\n') return -3;
+        body = i + 2;
+        if (chunk_size < 4) return -3;
+    }
+
+    if (body + 4 > length) return -2;
+    *major = data[body];
+    *minor = data[body + 1];
+    *status = ((uint16_t)data[body + 2] << 8) | data[body + 3];
+    return (*status < 0x0100u) ? 0 : 1;
 }
 
 int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
@@ -124,7 +185,9 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
     struct hp_m30w_ipp_workspace *work = &ipp_workspace;
     uint32_t lock = 1;
     uint32_t ipp_length, at = 0, body_length;
-    int received, result;
+    int received, part, response_result, receive_error, result;
+    uint8_t ipp_major = 0, ipp_minor = 0;
+    uint16_t ipp_status = 0xffffu;
 
     printer_log_enable();
     __asm__ volatile("xchgl %0, %1"
@@ -168,11 +231,31 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
         result = -11;
         goto out;
     }
-    received = net_tcp_receive(&work->client, work->response,
-                               sizeof(work->response), 10u * PIT_FREQUENCY);
+    received = 0;
+    receive_error = 0;
+    response_result = -2;
+    while ((uint32_t)received < sizeof(work->response)) {
+        part = net_tcp_receive(&work->client, work->response + received,
+                               sizeof(work->response) - (uint32_t)received,
+                               received ? 3u * PIT_FREQUENCY
+                                        : 10u * PIT_FREQUENCY);
+        if (part < 0) {
+            receive_error = part;
+            break;
+        }
+        if (part == 0) break;
+        received += part;
+        response_result = response_ipp_status(work->response, received,
+                                              &ipp_major, &ipp_minor,
+                                              &ipp_status);
+        netdebug_info("[printer] HTTP/IPP receive part=%d total=%d parse=%d\n",
+                      part, received, response_result);
+        if (response_result != -2) break;
+    }
     net_tcp_close(&work->client, PIT_FREQUENCY);
-    if (received <= 0) {
-        netdebug_error("[printer] no HTTP/IPP response rc=%d\n", received);
+    if (received <= 0 || receive_error < 0) {
+        netdebug_error("[printer] no complete HTTP/IPP response bytes=%d rc=%d\n",
+                       received, receive_error);
         result = -12;
         goto out;
     }
@@ -181,12 +264,18 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
                   received > 11 ? work->response[9] : '?',
                   received > 11 ? work->response[10] : '?',
                   received > 11 ? work->response[11] : '?');
-    if (response_ok(work->response, received) == 0) {
-        netdebug_info("[printer] test page accepted by printer\n");
+    if (response_result == 0) {
+        netdebug_info("[printer] test page accepted IPP=%u.%u status=0x%x\n",
+                      ipp_major, ipp_minor, ipp_status);
         result = 0;
         goto out;
     }
-    netdebug_error("[printer] printer rejected or returned malformed IPP response\n");
+    if (response_result == 1)
+        netdebug_error("[printer] printer rejected job IPP=%u.%u status=0x%x\n",
+                       ipp_major, ipp_minor, ipp_status);
+    else
+        netdebug_error("[printer] malformed/incomplete IPP response parse=%d bytes=%d\n",
+                       response_result, received);
     result = -13;
 out:
     __asm__ volatile("movl $0, %0" : "=m"(ipp_workspace_busy) :: "memory");

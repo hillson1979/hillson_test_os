@@ -81,11 +81,13 @@ int net_tcp_receive(struct net_tcp_client *c, void *buffer, uint32_t capacity,
     net_device_t *dev = net_device_get_default();
     uint32_t start = ticks, count;
     if (!c || c != active_client || !buffer || !capacity) return -1;
-    while (!c->receive_length && !c->reset) {
+    while (!c->receive_length && !c->reset &&
+           c->state != TCP_CLIENT_CLOSED) {
         if ((uint32_t)(ticks - start) >= timeout) return 0;
         tcp_progress(dev);
     }
     if (c->reset) return -2;
+    if (!c->receive_length) return 0;
     count = c->receive_length < capacity ? c->receive_length : capacity;
     memcpy(buffer, c->receive_buffer, count);
     c->receive_length = 0;
