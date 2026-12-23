@@ -25,6 +25,8 @@
 #include "ebpf/ebpf_kernel.h"
 #include "tty.h"
 #include "driver/printer/discovery.h"
+#include "driver/printer/printer_log.h"
+#include "netdebug.h"
 #include "driver/printer/hp_laserjet_mfp_m30w/hp_laserjet_mfp_m30w.h"
 
 extern uint32_t ticks;
@@ -394,10 +396,32 @@ void syscall_dispatch(struct trapframe *tf) {
         }
         case SYS_PRINTER_TEST: {
             struct printer_discovered item;
-            if (printer_discovery_get((int)arg1, &item) < 0) tf->eax = -1;
-            else if (item.secure) tf->eax = -20;
-            else tf->eax = hp_laserjet_mfp_m30w_print_test_page_at(
-                               item.address, item.port, item.path);
+            printer_log_enable();
+            netdebug_info("[printer] SYS_PRINTER_TEST entered index=%d\n", (int)arg1);
+            if (printer_discovery_get((int)arg1, &item) < 0) {
+                netdebug_error("[printer] test rejected: invalid cached index=%d\n", (int)arg1);
+                tf->eax = -1;
+            }
+            else if (item.secure) {
+                netdebug_error("[printer] test rejected: IPPS/TLS endpoint unsupported\n");
+                tf->eax = -20;
+            }
+            else {
+                /* TCP connect/send/receive deadlines use PIT ticks and Wi-Fi
+                 * RX completes from interrupt-driven USB work.  int 0x80 has
+                 * IF cleared, so keeping interrupts disabled here makes any
+                 * missing immediate ACK an infinite, input-freezing wait. */
+                __asm__ volatile("sti" ::: "memory");
+                netdebug_info("[printer] invoking IPP driver ip=%u.%u.%u.%u port=%u path=%s\n",
+                              (item.address >> 24) & 255,
+                              (item.address >> 16) & 255,
+                              (item.address >> 8) & 255,
+                              item.address & 255, item.port, item.path);
+                tf->eax = hp_laserjet_mfp_m30w_print_test_page_at(
+                              item.address, item.port, item.path);
+                __asm__ volatile("cli" ::: "memory");
+                netdebug_info("[printer] SYS_PRINTER_TEST returning rc=%d\n", tf->eax);
+            }
             break;
         }
         case SYS_GET_TIME: {

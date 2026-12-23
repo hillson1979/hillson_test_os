@@ -26,6 +26,9 @@
 /* Keep physical NIC access out of the critical desktop boot path. */
 #define BOOT_AUTO_NETWORK 0
 #define BOOT_AUTO_USB 1
+#ifndef QUIET_BOOT
+#define QUIET_BOOT 1
+#endif
 /* Temporary physical-machine diagnostics. Set to 0 after xHCI mouse input is
  * stable so runtime USB status lines cannot overwrite the desktop. */
 #define USB_RUNTIME_SCREEN_DEBUG 0
@@ -631,6 +634,12 @@ kernel_main(uint32_t mb_magic, uint32_t mb_info_addr)
         vega[1] = (0x4F << 8) | 'O';
         vega[2] = (0x4F << 8) | 'K';
 
+#if QUIET_BOOT
+        /* Avoid thousands of synchronous character writes while the kernel
+         * initializes.  The three direct KOK cells above remain as a marker. */
+        printf_set_enabled(0);
+#endif
+
 
         // é¦ƒæ•Ÿ éå‘®ç‰³éå Ÿå­©é‘çƒ˜î—…å¨´å¬¶ç´°é¦ã„¦çˆ¤æ´æ›¡î†•ç¼ƒî†¼æ‘ é?
         extern uint32_t stack_base;
@@ -692,6 +701,9 @@ kernel_main(uint32_t mb_magic, uint32_t mb_info_addr)
 
         // æ¥ å²ƒç˜?multiboot2 æ¦„æ—€æš?
         if (mb_magic != MULTIBOOT2_BOOTLOADER_MAGIC) {
+#if QUIET_BOOT
+            printf_set_enabled(1);
+#endif
             printf("ERROR: Invalid multiboot2 magic: 0x%x\n", mb_magic);
             // uart_panic("ERROR: Invalid multiboot2 magic!");  // é¦ƒæ•Ÿ å¨‰ã„©å™´éŽºå¤›ç´é–¬åž®åŽ¤éˆî„åžµæ¿®å¬ªå¯²é¨å‹ªè¦†é™ï½ˆî†–é—‚î†¼î‡±é‘·æ’®å™¸éš?
             return -1;
@@ -1438,6 +1450,10 @@ kernel_main(uint32_t mb_magic, uint32_t mb_info_addr)
                 extern void xhci_fb_redraw_stage(void);
                 xhci_fb_redraw_stage();
         }
+#if QUIET_BOOT
+        /* Restore normal runtime and user-task diagnostics. */
+        printf_set_enabled(1);
+#endif
         user_task_main(th_u);
 
         // é’æ¿†îé–æ §ç•¬éŽ´æ„¬æ‚—é”›å±½çš¢é¢ã„¦åŸ›æµ è¯²å§Ÿå¨£è¯²å§žé’æ‹ŒçšŸæ´ï¹€æ«’é—ƒç†·åžª

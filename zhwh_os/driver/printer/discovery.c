@@ -139,21 +139,46 @@ static void parse_response(const uint8_t *packet, uint32_t length)
     netdebug_debug("[printer] mDNS response bytes=%u answers=%u authority=%u additional=%u\n",
                    length, be16(packet + 6), be16(packet + 8), be16(packet + 10));
     for (i = 0; i < be16(packet + 4); ++i) {
-        if (dns_name(packet, length, &at, owner, sizeof(owner)) < 0 || at + 4 > length) return;
+        if (dns_name(packet, length, &at, owner, sizeof(owner)) < 0 || at + 4 > length) {
+            netdebug_error("[printer] DNS question parse failed index=%u offset=%u length=%u\n",
+                           i, at, length);
+            return;
+        }
+        netdebug_debug("[printer] DNS question index=%u name=%s type=%u class=%u\n",
+                       i, owner, be16(packet + at), be16(packet + at + 2));
         at += 4;
     }
     records = (uint32_t)be16(packet + 6) + be16(packet + 8) + be16(packet + 10);
     for (i = 0; i < records; ++i) {
         uint16_t type, rdlength; uint32_t rdata; int slot = -1;
-        if (dns_name(packet, length, &at, owner, sizeof(owner)) < 0 || at + 10 > length) return;
+        if (dns_name(packet, length, &at, owner, sizeof(owner)) < 0 || at + 10 > length) {
+            netdebug_error("[printer] DNS record header parse failed index=%u offset=%u length=%u\n",
+                           i, at, length);
+            return;
+        }
         type = be16(packet + at); rdlength = be16(packet + at + 8); at += 10;
-        rdata = at; if (at + rdlength > length) return;
+        rdata = at;
+        /* Log only records relevant to IPP discovery.  Keeping the stream
+         * compact matters because UDP diagnostics are intentionally lossy. */
+        if (type == DNS_TYPE_PTR || type == DNS_TYPE_SRV ||
+            type == DNS_TYPE_TXT || type == DNS_TYPE_A)
+            netdebug_debug("[printer] DNS record index=%u owner=%s type=%u rdlength=%u\n",
+                           i, owner, type, rdlength);
+        if (at + rdlength > length) {
+            netdebug_error("[printer] DNS record truncated index=%u offset=%u rdlength=%u length=%u\n",
+                           i, at, rdlength, length);
+            return;
+        }
         if (type == DNS_TYPE_PTR && (text_contains(owner, "_ipp._tcp.local") ||
                                      text_contains(owner, "_ipps._tcp.local"))) {
             uint32_t name_at = rdata;
-            if (dns_name(packet, length, &name_at, target, sizeof(target)) == 0)
+            target[0] = 0;
+            if (dns_name(packet, length, &name_at, target, sizeof(target)) == 0) {
                 (void)find_service(target);
-            netdebug_info("[printer] mDNS PTR instance=%s\n", target);
+                netdebug_info("[printer] mDNS PTR instance=%s\n", target);
+            } else {
+                netdebug_error("[printer] mDNS PTR target parse failed offset=%u\n", rdata);
+            }
         } else if (type == DNS_TYPE_SRV && rdlength >= 6) {
             slot = find_service(owner);
             if (slot >= 0) {
@@ -172,6 +197,9 @@ static void parse_response(const uint8_t *packet, uint32_t length)
         } else if (type == DNS_TYPE_A && rdlength == 4 && address_count < 8) {
             copy_field(addresses[address_count].owner, sizeof(addresses[address_count].owner), owner);
             addresses[address_count++].address = be32(packet + rdata);
+            netdebug_info("[printer] mDNS A host=%s ip=%u.%u.%u.%u\n", owner,
+                          packet[rdata], packet[rdata + 1],
+                          packet[rdata + 2], packet[rdata + 3]);
         }
         at += rdlength;
     }
@@ -179,7 +207,15 @@ static void parse_response(const uint8_t *packet, uint32_t length)
         int a;
         for (a = 0; a < address_count; ++a)
             if (text_equal(found[i].host, addresses[a].owner)) {
-                found[i].address = addresses[a].address; break;
+                found[i].address = addresses[a].address;
+                netdebug_info("[printer] endpoint ready name=%s host=%s ip=%u.%u.%u.%u port=%u path=%s\n",
+                              found[i].name, found[i].host,
+                              (found[i].address >> 24) & 255,
+                              (found[i].address >> 16) & 255,
+                              (found[i].address >> 8) & 255,
+                              found[i].address & 255, found[i].port,
+                              found[i].path);
+                break;
             }
     }
 }
@@ -187,6 +223,15 @@ static void parse_response(const uint8_t *packet, uint32_t length)
 void printer_discovery_clear(void)
 {
     memset(found, 0, sizeof(found)); found_count = 0;
+}
+
+static int discovery_has_complete_endpoint(void)
+{
+    int i;
+    for (i = 0; i < found_count; ++i)
+        if (found[i].address && found[i].port)
+            return 1;
+    return 0;
 }
 
 int printer_discovery_scan(uint32_t timeout_ticks)
@@ -227,9 +272,19 @@ int printer_discovery_scan(uint32_t timeout_ticks)
                            (source.addr >> 8) & 255, source.addr & 255,
                            source.port, result);
             parse_response(response, (uint32_t)result);
+            /* A complete PTR/SRV/A response is enough for list/status/test.
+             * Return immediately instead of continuing a synchronous GUI
+             * syscall until the original deadline. */
+            if (discovery_has_complete_endpoint()) {
+                netdebug_info("[printer] complete endpoint received; ending scan early\n");
+                break;
+            }
         }
     }
-    net_socket_close(0x50524e54u, socket_fd);
+    netdebug_debug("[printer] scan loop exited elapsed_ticks=%u found=%d\n",
+                   (uint32_t)(ticks - start), found_count);
+    result = net_socket_close(0x50524e54u, socket_fd);
+    netdebug_debug("[printer] mDNS socket close rc=%d\n", result);
     for (result = 0; result < found_count;) {
         if (!found[result].address || !found[result].port) {
             found[result] = found[--found_count];

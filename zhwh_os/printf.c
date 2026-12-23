@@ -5,6 +5,19 @@
 // Define size_t for snprintf
 typedef unsigned int size_t;
 
+/* Boot-time printf output is expensive because every character fans out to
+ * the VGA, serial, console and kernel-log paths.  This switch deliberately
+ * does not affect snprintf or any other memory-only formatter. */
+static volatile int printf_output_enabled = 1;
+
+void printf_set_enabled(int enabled) {
+    printf_output_enabled = enabled ? 1 : 0;
+}
+
+int printf_is_enabled(void) {
+    return printf_output_enabled;
+}
+
 static void print_num(uint32_t num, uint32_t base, int width, char pad_char) {
     // 🔥 关键修复：防止除零异常
     // 如果 base < 2，会导致除零或无限循环
@@ -34,6 +47,9 @@ static void print_num(uint32_t num, uint32_t base, int width, char pad_char) {
 }
 
 void printf(const char* fmt, ...) {
+    if (!printf_output_enabled)
+        return;
+
     va_list ap;
     va_start(ap, fmt);
 
@@ -95,6 +111,9 @@ void printf(const char* fmt, ...) {
 
 // 与printf相同实现的cprintf函数
 void cprintf(const char* fmt, ...) {
+    if (!printf_output_enabled)
+        return;
+
     va_list ap;
     va_start(ap, fmt);
 
