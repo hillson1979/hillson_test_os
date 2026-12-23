@@ -34,6 +34,7 @@ C_SOURCES += driver/gpu/amd_gpu.c  # AMD display device safe PCI probe
 C_SOURCES += driver/uart.c  # 添加串口驱动
 C_SOURCES += driver/netdebug.c  # 添加以太网调试接口
 C_SOURCES += driver/printer/printer.c  # 网络打印机公共驱动层
+C_SOURCES += driver/printer/printer_log.c  # printer diagnostics over UDP :9999
 C_SOURCES += driver/printer/discovery.c  # mDNS/DNS-SD printer discovery
 C_SOURCES += driver/printer/hp_laserjet_mfp_m30w/hp_laserjet_mfp_m30w.c  # HP M30w 型号驱动
 C_SOURCES += driver/printer/hp_laserjet_mfp_m30w/hp_m30w_ipp.c  # HP M30w IPP transport/test page

@@ -3,6 +3,8 @@
 #include "net_socket.h"
 #include "string.h"
 #include "kernel/task.h"
+#include "printer_log.h"
+#include "netdebug.h"
 
 #define MDNS_ADDRESS 0xe00000fbu
 #define MDNS_PORT 5353
@@ -134,6 +136,8 @@ static void parse_response(const uint8_t *packet, uint32_t length)
     struct { char owner[128]; uint32_t address; } addresses[8];
     int address_count = 0;
     if (length < 12 || !(be16(packet + 2) & 0x8000u)) return;
+    netdebug_debug("[printer] mDNS response bytes=%u answers=%u authority=%u additional=%u\n",
+                   length, be16(packet + 6), be16(packet + 8), be16(packet + 10));
     for (i = 0; i < be16(packet + 4); ++i) {
         if (dns_name(packet, length, &at, owner, sizeof(owner)) < 0 || at + 4 > length) return;
         at += 4;
@@ -149,6 +153,7 @@ static void parse_response(const uint8_t *packet, uint32_t length)
             uint32_t name_at = rdata;
             if (dns_name(packet, length, &name_at, target, sizeof(target)) == 0)
                 (void)find_service(target);
+            netdebug_info("[printer] mDNS PTR instance=%s\n", target);
         } else if (type == DNS_TYPE_SRV && rdlength >= 6) {
             slot = find_service(owner);
             if (slot >= 0) {
@@ -157,6 +162,9 @@ static void parse_response(const uint8_t *packet, uint32_t length)
                 if (dns_name(packet, length, &name_at, target, sizeof(target)) == 0)
                     copy_field(found[slot].host, sizeof(found[slot].host), target);
                 found[slot].secure = text_contains(owner, "._ipps._tcp.local") ? 1 : 0;
+                netdebug_info("[printer] mDNS SRV service=%s host=%s port=%u secure=%u\n",
+                              owner, found[slot].host, found[slot].port,
+                              found[slot].secure);
             }
         } else if (type == DNS_TYPE_TXT) {
             slot = find_service(owner);
@@ -186,21 +194,40 @@ int printer_discovery_scan(uint32_t timeout_ticks)
     uint8_t query[128], response[NET_SOCKET_DGRAM_MAX];
     struct net_sockaddr source; net_device_t *dev = net_device_get_default();
     uint32_t at = 12, start; int socket_fd, result;
-    if (!dev || !dev->ip_addr) return -1;
+    printer_log_enable();
+    if (!dev || !dev->ip_addr) {
+        netdebug_error("[printer] scan aborted: no configured IPv4 interface\n");
+        return -1;
+    }
+    netdebug_info("[printer] scan start dev=%s ip=%u.%u.%u.%u timeout_ticks=%u\n",
+                  dev->name, (dev->ip_addr >> 24) & 255,
+                  (dev->ip_addr >> 16) & 255, (dev->ip_addr >> 8) & 255,
+                  dev->ip_addr & 255, timeout_ticks);
     printer_discovery_clear(); memset(query, 0, sizeof(query));
     query[5] = 1;
     at = dns_question(query, at, "_ipp._tcp.local");
     socket_fd = net_socket_create(0x50524e54u);
-    if (socket_fd < 0 || net_socket_bind(0x50524e54u, socket_fd, MDNS_PORT) < 0) return -2;
+    if (socket_fd < 0 || net_socket_bind(0x50524e54u, socket_fd, MDNS_PORT) < 0) {
+        netdebug_error("[printer] scan failed: cannot bind UDP 5353 fd=%d\n", socket_fd);
+        return -2;
+    }
     if (udp_output(dev, MDNS_ADDRESS, MDNS_PORT, MDNS_PORT, query, at) < 0) {
+        netdebug_error("[printer] scan failed: mDNS query send error\n");
         net_socket_close(0x50524e54u, socket_fd); return -3;
     }
+    netdebug_info("[printer] mDNS query sent to 224.0.0.251:5353 bytes=%u\n", at);
     start = ticks;
     while ((uint32_t)(ticks - start) < timeout_ticks) {
         net_poll_rx(dev); arp_pending_poll();
         result = net_socket_recvfrom(0x50524e54u, socket_fd, response,
                                      sizeof(response), &source);
-        if (result > 0) parse_response(response, (uint32_t)result);
+        if (result > 0) {
+            netdebug_debug("[printer] UDP packet from=%u.%u.%u.%u:%u bytes=%d\n",
+                           (source.addr >> 24) & 255, (source.addr >> 16) & 255,
+                           (source.addr >> 8) & 255, source.addr & 255,
+                           source.port, result);
+            parse_response(response, (uint32_t)result);
+        }
     }
     net_socket_close(0x50524e54u, socket_fd);
     for (result = 0; result < found_count;) {
@@ -208,6 +235,15 @@ int printer_discovery_scan(uint32_t timeout_ticks)
             found[result] = found[--found_count];
         } else ++result;
     }
+    netdebug_info("[printer] scan complete usable_printers=%d\n", found_count);
+    for (result = 0; result < found_count; ++result)
+        netdebug_info("[printer] found index=%d name=%s host=%s ip=%u.%u.%u.%u port=%u path=%s\n",
+                      result, found[result].name, found[result].host,
+                      (found[result].address >> 24) & 255,
+                      (found[result].address >> 16) & 255,
+                      (found[result].address >> 8) & 255,
+                      found[result].address & 255, found[result].port,
+                      found[result].path);
     return found_count;
 }
 

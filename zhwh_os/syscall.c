@@ -363,7 +363,12 @@ void syscall_dispatch(struct trapframe *tf) {
 
     switch (num) {
         case SYS_PRINTER_SCAN:
+            /* int 0x80 enters with interrupts disabled.  Discovery uses the
+             * PIT tick counter for its deadline, so leaving IF clear turns a
+             * two-second scan into an infinite loop and freezes the desktop. */
+            __asm__ volatile("sti" ::: "memory");
             tf->eax = printer_discovery_scan(2u * PIT_FREQUENCY);
+            __asm__ volatile("cli" ::: "memory");
             break;
         case SYS_PRINTER_LIST: {
             struct printer_discovered snapshot[PRINTER_DISCOVERY_MAX];

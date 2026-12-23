@@ -137,10 +137,30 @@ net_device_t *net_device_get(const char *name) {
  * @brief 获取默认网络设备
  */
 net_device_t *net_device_get_default(void) {
-    if (num_devices > 0) {
-        return net_devices[0];
+    int i;
+
+    /* Prefer the interface explicitly selected by ifconfig/net configuration. */
+    if (current_net_device[0]) {
+        for (i = 0; i < num_devices; ++i) {
+            if (net_devices[i] && net_devices[i]->ip_addr &&
+                strcmp(net_devices[i]->name, current_net_device) == 0)
+                return net_devices[i];
+        }
     }
-    return NULL;
+
+    /* The first registered device is normally loopback.  Network clients
+     * need a configured, transmit-capable physical interface instead. */
+    for (i = 0; i < num_devices; ++i) {
+        if (net_devices[i] && net_devices[i]->ip_addr && net_devices[i]->send &&
+            strcmp(net_devices[i]->name, "lo") != 0)
+            return net_devices[i];
+    }
+    for (i = 0; i < num_devices; ++i) {
+        if (net_devices[i] && net_devices[i]->send &&
+            strcmp(net_devices[i]->name, "lo") != 0)
+            return net_devices[i];
+    }
+    return num_devices > 0 ? net_devices[0] : NULL;
 }
 
 /**
@@ -292,7 +312,8 @@ int net_rx_packet(net_device_t *dev, uint8_t *data, uint32_t len) {
         /* During DHCP the interface has no address yet; accept both
          * broadcast and the offered unicast address so the UDP layer can
          * deliver the lease response. */
-        if (our_ip != 0 && dst_ip != our_ip && dst_ip != 0xFFFFFFFF) {
+        if (our_ip != 0 && dst_ip != our_ip && dst_ip != 0xFFFFFFFF &&
+            (dst_ip & 0xf0000000u) != 0xe0000000u) {
             //printf("[net] RX: NOT for us (dst IP != our IP), dropping\n");
             return 0;  // 不是错误，只是不是给我们的
         }
@@ -1789,6 +1810,14 @@ int net_device_set_ipv4(net_device_t *dev, uint32_t ip, uint32_t mask,
 void net_poll_rx(net_device_t *dev) {
     if (!dev) {
         printf("[net] ERROR: NULL device\n");
+        return;
+    }
+
+    /* AIC8800DC is a full-MAC USB device.  Keep this progress step bounded:
+     * USB/HID interrupt handling continues through IRQs while the scan syscall
+     * temporarily enables interrupts. */
+    if (strcmp(dev->name, "wlan1") == 0) {
+        aic8800dc_wifi_poll();
         return;
     }
 

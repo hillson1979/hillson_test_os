@@ -3,6 +3,8 @@
 #include "net.h"
 #include "string.h"
 #include "kernel/task.h"
+#include "../printer_log.h"
+#include "netdebug.h"
 
 #define HP_M30W_IPP_PORT 631
 #define HP_M30W_IPP_PATH "/ipp/print"
@@ -87,23 +89,49 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
     uint32_t body_length = ipp_length + (uint32_t)sizeof(test_pdf) - 1u;
     int received;
 
-    if (!ip || !port || !path || path[0] != '/') return -1;
+    printer_log_enable();
+    if (!ip || !port || !path || path[0] != '/') {
+        netdebug_error("[printer] test rejected: invalid endpoint\n");
+        return -1;
+    }
+    netdebug_info("[printer] test start ip=%u.%u.%u.%u port=%u path=%s pdf_bytes=%u\n",
+                  (ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255,
+                  ip & 255, port, path, (uint32_t)sizeof(test_pdf) - 1u);
     at = append_text(header, at, "POST ");
     at = append_text(header, at, path);
     at = append_text(header, at, " HTTP/1.1\r\nHost: printer.local\r\nContent-Type: application/ipp\r\nContent-Length: ");
     at = append_decimal(header, at, body_length);
     at = append_text(header, at, "\r\nConnection: close\r\n\r\n");
 
-    if (net_tcp_connect(&client, ip, port, 5u * PIT_FREQUENCY) < 0) return -10;
+    if (net_tcp_connect(&client, ip, port, 5u * PIT_FREQUENCY) < 0) {
+        netdebug_error("[printer] TCP connect failed\n");
+        return -10;
+    }
+    netdebug_info("[printer] TCP connected; sending HTTP=%u IPP=%u PDF=%u bytes\n",
+                  at, ipp_length, (uint32_t)sizeof(test_pdf) - 1u);
     if (net_tcp_send(&client, header, at, 3u * PIT_FREQUENCY) < 0 ||
         net_tcp_send(&client, ipp, ipp_length, 3u * PIT_FREQUENCY) < 0 ||
         net_tcp_send(&client, test_pdf, sizeof(test_pdf) - 1u, 3u * PIT_FREQUENCY) < 0) {
+        netdebug_error("[printer] TCP/IPP payload send failed\n");
         net_tcp_close(&client, PIT_FREQUENCY); return -11;
     }
     received = net_tcp_receive(&client, response, sizeof(response), 10u * PIT_FREQUENCY);
     net_tcp_close(&client, PIT_FREQUENCY);
-    if (received <= 0) return -12;
-    return response_ok(response, received) == 0 ? 0 : -13;
+    if (received <= 0) {
+        netdebug_error("[printer] no HTTP/IPP response rc=%d\n", received);
+        return -12;
+    }
+    netdebug_info("[printer] HTTP/IPP response bytes=%d HTTP=%c%c%c status=%c%c%c\n",
+                  received, response[0], response[1], response[2],
+                  received > 11 ? response[9] : '?',
+                  received > 11 ? response[10] : '?',
+                  received > 11 ? response[11] : '?');
+    if (response_ok(response, received) == 0) {
+        netdebug_info("[printer] test page accepted by printer\n");
+        return 0;
+    }
+    netdebug_error("[printer] printer rejected or returned malformed IPP response\n");
+    return -13;
 }
 
 int hp_laserjet_mfp_m30w_print_test_page(void)
