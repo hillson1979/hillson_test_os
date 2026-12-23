@@ -242,7 +242,7 @@ int icmp_send_echo(net_device_t *dev, uint32_t dst_ip, uint16_t id, uint16_t seq
 int udp_input(net_device_t *dev, uint32_t src_ip, uint8_t *data, uint32_t len);
 int udp_output(net_device_t *dev, uint32_t dst_ip, uint16_t src_port,
                uint16_t dst_port, uint8_t *data, uint32_t len);
-int tcp_input(net_device_t *dev, uint8_t *data, uint32_t len);
+int tcp_input(net_device_t *dev, uint32_t src_ip, uint8_t *data, uint32_t len);
 int tcp_output(net_device_t *dev, uint32_t dst_ip, uint16_t src_port,
                uint16_t dst_port, uint32_t seq, uint32_t ack,
                uint8_t flags, uint8_t *data, uint32_t len);

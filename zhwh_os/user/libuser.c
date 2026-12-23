@@ -927,6 +927,29 @@ int usb_mouse_info(uint8_t *ep, uint8_t *maxpkt, uint8_t *interval) {
     return ret;
 }
 
+int printer_scan(void) {
+    int ret; __asm__ volatile("int $0x80" : "=a"(ret) : "a"(110) : "memory", "cc");
+    return ret;
+}
+
+int printer_list(struct printer_discovered *items, int capacity) {
+    int ret; __asm__ volatile("int $0x80" : "=a"(ret)
+        : "a"(111), "b"(items), "c"(capacity) : "memory", "cc");
+    return ret;
+}
+
+int printer_status(int index, struct printer_discovered *item) {
+    int ret; __asm__ volatile("int $0x80" : "=a"(ret)
+        : "a"(112), "b"(index), "c"(item) : "memory", "cc");
+    return ret;
+}
+
+int printer_test(int index) {
+    int ret; __asm__ volatile("int $0x80" : "=a"(ret)
+        : "a"(113), "b"(index) : "memory", "cc");
+    return ret;
+}
+
 void *sbrk(int increment) {
     void *ret;
     __asm__ volatile (

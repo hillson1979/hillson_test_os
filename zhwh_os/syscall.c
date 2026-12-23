@@ -24,6 +24,8 @@
 #include <kernel/errno.h>
 #include "ebpf/ebpf_kernel.h"
 #include "tty.h"
+#include "driver/printer/discovery.h"
+#include "driver/printer/hp_laserjet_mfp_m30w/hp_laserjet_mfp_m30w.h"
 
 extern uint32_t ticks;
 #ifndef PIT_FREQUENCY
@@ -50,6 +52,10 @@ static uint32_t graph_trace_clock(void)
 #define SYS_REBOOT 93
 #define SYS_GRAPH_GET_DISPLAY_INFO 87
 #define SYS_GRAPH_PRESENT 88
+#define SYS_PRINTER_SCAN 110
+#define SYS_PRINTER_LIST 111
+#define SYS_PRINTER_STATUS 112
+#define SYS_PRINTER_TEST 113
 
 // PCI ???????????? I/O ??????
 #define CONFIG_ADDRESS 0xCF8
@@ -356,6 +362,39 @@ void syscall_dispatch(struct trapframe *tf) {
     }
 
     switch (num) {
+        case SYS_PRINTER_SCAN:
+            tf->eax = printer_discovery_scan(2u * PIT_FREQUENCY);
+            break;
+        case SYS_PRINTER_LIST: {
+            struct printer_discovered snapshot[PRINTER_DISCOVERY_MAX];
+            int count = printer_discovery_count();
+            uint32_t capacity = arg2, i;
+            if (!arg1 || capacity == 0) { tf->eax = count; break; }
+            if (capacity > (uint32_t)count) capacity = (uint32_t)count;
+            if (capacity > PRINTER_DISCOVERY_MAX) capacity = PRINTER_DISCOVERY_MAX;
+            for (i = 0; i < capacity; ++i)
+                printer_discovery_get((int)i, &snapshot[i]);
+            tf->eax = copy_to_user((void *)arg1, snapshot,
+                                   capacity * sizeof(snapshot[0])) == 0 ?
+                      (int)capacity : -1;
+            break;
+        }
+        case SYS_PRINTER_STATUS: {
+            struct printer_discovered item;
+            if (printer_discovery_get((int)arg1, &item) < 0) tf->eax = -1;
+            else if (arg2 && copy_to_user((void *)arg2, &item, sizeof(item)) != 0)
+                tf->eax = -2;
+            else tf->eax = 0;
+            break;
+        }
+        case SYS_PRINTER_TEST: {
+            struct printer_discovered item;
+            if (printer_discovery_get((int)arg1, &item) < 0) tf->eax = -1;
+            else if (item.secure) tf->eax = -20;
+            else tf->eax = hp_laserjet_mfp_m30w_print_test_page_at(
+                               item.address, item.port, item.path);
+            break;
+        }
         case SYS_GET_TIME: {
             struct rtcdate now;
             cmostime(&now);

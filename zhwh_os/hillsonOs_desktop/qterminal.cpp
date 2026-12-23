@@ -532,7 +532,7 @@ void QTerminal::runBuiltin(const char *cmd) {
     if (cmd[0]=='h' && cmd[1]=='e' && cmd[2]=='l' && cmd[3]=='p') {
         appendOutput("Commands:\n");
         appendOutput("  reboot         - restart the computer immediately\n");
-        appendOutput("  help ls lspci net usb mem fb clear echo exec java log cat\n");
+        appendOutput("  help ls lspci net usb mem fb clear echo exec java log cat printer\n");
         appendOutput("  log            - show kernel log\n");
         appendOutput("  log usb        - show recent USB driver log\n");
         appendOutput("  log mouse      - show USB mouse/HID state and reports\n");
@@ -567,7 +567,48 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  connectlog    - page through the last connect USB log\n");
         appendOutput("  exec <path>   - run ELF program\n");
         appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
+        appendOutput("  printer scan | list | status <index> | test <index>\n");
         return;
+    }
+    if (cmd[0]=='p' && cmd[1]=='r' && cmd[2]=='i' && cmd[3]=='n' &&
+        cmd[4]=='t' && cmd[5]=='e' && cmd[6]=='r' &&
+        (cmd[7]==0 || cmd[7]==' ')) {
+        const char *a=cmd+7; while(*a==' ')++a;
+        struct printer_discovered items[8];
+        if (term_equal(a,"scan")) {
+            appendOutput("Scanning for IPP printers...\n");
+            int n=printer_scan();
+            if(n<0){appendOutput("Scan failed: connect and configure IPv4 first.\n");return;}
+            n=printer_list(items,8);
+            if(n<=0){appendOutput("No IPP printers found.\n");return;}
+            appendOutput("Discovered printers:\n");
+            for(int i=0;i<n;++i){char x[16];decstr(i,x);appendOutput("[");appendOutput(x);appendOutput("] ");appendOutput(items[i].name);appendOutput("\n");}
+            return;
+        }
+        if(term_equal(a,"list")) {
+            int n=printer_list(items,8);
+            if(n<=0){appendOutput("No cached printers. Run `printer scan`.\n");return;}
+            for(int i=0;i<n;++i){char x[16];decstr(i,x);appendOutput("[");appendOutput(x);appendOutput("] ");appendOutput(items[i].name);appendOutput(" ");
+                for(int o=3;o>=0;--o){decstr((items[i].address>>(o*8))&255,x);appendOutput(x);appendOutput(o?".":":");}
+                decstr(items[i].port,x);appendOutput(x);appendOutput(items[i].path);appendOutput("\n");}
+            return;
+        }
+        bool test=a[0]=='t'&&a[1]=='e'&&a[2]=='s'&&a[3]=='t'&&a[4]==' ';
+        bool status=a[0]=='s'&&a[1]=='t'&&a[2]=='a'&&a[3]=='t'&&a[4]=='u'&&a[5]=='s'&&a[6]==' ';
+        if(test||status){const char *p=a+(test?5:7);int index=0,digits=0;while(*p>='0'&&*p<='9'){index=index*10+(*p++-'0');++digits;}
+            if(!digits||*p){appendOutput("Usage: printer status <index> | printer test <index>\n");return;}
+            if(test){appendOutput("Submitting PDF test page...\n");int rc=printer_test(index);
+                if(rc==0)appendOutput("Printer accepted the test page.\n");
+                else if(rc==-10)appendOutput("TCP connection failed.\n");
+                else if(rc==-11)appendOutput("Print data transmission failed.\n");
+                else if(rc==-12)appendOutput("No HTTP/IPP response.\n");
+                else if(rc==-13)appendOutput("Printer rejected the IPP/PDF job.\n");
+                else if(rc==-20)appendOutput("IPPS requires TLS, which is not available.\n");
+                else appendOutput("Invalid printer index or print failure.\n");return;}
+            struct printer_discovered item;if(printer_status(index,&item)<0){appendOutput("Invalid printer index.\n");return;}
+            char x[16];appendOutput("Name: ");appendOutput(item.name);appendOutput("\nAddress: ");for(int o=3;o>=0;--o){decstr((item.address>>(o*8))&255,x);appendOutput(x);appendOutput(o?".":"\n");}
+            appendOutput("Port: ");decstr(item.port,x);appendOutput(x);appendOutput("\nPath: ");appendOutput(item.path);appendOutput(item.secure?"\nProtocol: IPPS\n":"\nProtocol: IPP\n");return;}
+        appendOutput("Usage: printer scan | list | status <index> | test <index>\n");return;
     }
     if (cmd[0]=='c' && cmd[1]=='l' && cmd[2]=='e' && cmd[3]=='a' && cmd[4]=='r') {
         m_bufLen = 0; m_buf[0] = 0;

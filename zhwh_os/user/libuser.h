@@ -29,6 +29,10 @@
 #define SYS_SOCKET_RECVFROM 107
 #define SYS_SOCKET_CLOSE 108
 #define SYS_NET_ARP_CONTROL 109
+#define SYS_PRINTER_SCAN 110
+#define SYS_PRINTER_LIST 111
+#define SYS_PRINTER_STATUS 112
+#define SYS_PRINTER_TEST 113
 #define SYS_TTY_READ 99
 #define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
@@ -189,6 +193,18 @@ int net_socket_sendto(int socket_fd, const char *ip, int port,
 int net_socket_recvfrom(int socket_fd, void *buf, int capacity,
                         struct net_sockaddr *source);
 int net_socket_close(int socket_fd);
+struct printer_discovered {
+    char name[64];
+    char host[64];
+    char path[96];
+    uint32_t address;
+    uint16_t port;
+    uint8_t secure;
+};
+int printer_scan(void);
+int printer_list(struct printer_discovered *items, int capacity);
+int printer_status(int index, struct printer_discovered *item);
+int printer_test(int index);
 // int net_raw_dump_rx_desc(void);  // 🔥 暂时注释掉
 
 // 用户缓冲区描述符（用于安全传递大块数据）

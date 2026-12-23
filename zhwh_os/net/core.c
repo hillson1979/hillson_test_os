@@ -472,7 +472,8 @@ int ip_input(net_device_t *dev, uint8_t *data, uint32_t len) {
     uint32_t our_ip = dev->ip_addr;  // dev->ip_addr 已经是主机字节序
 
     /* A zero interface address is the DHCP discovery/request state. */
-    if (dev->ip_addr != 0 && dst_ip != our_ip && dst_ip != 0xFFFFFFFF) {
+    if (dev->ip_addr != 0 && dst_ip != our_ip && dst_ip != 0xFFFFFFFF &&
+        (dst_ip & 0xf0000000u) != 0xe0000000u) {
         printf("[net] IP not for us (dst=%d.%d.%d.%d, our=%d.%d.%d.%d), dropping\n",
                (dst_ip >> 24) & 0xFF, (dst_ip >> 16) & 0xFF,
                (dst_ip >> 8) & 0xFF, dst_ip & 0xFF,
@@ -494,7 +495,8 @@ int ip_input(net_device_t *dev, uint8_t *data, uint32_t len) {
                              len - (ip->ip_verhlen & 0x0F) * 4);
         case IPPROTO_TCP:
             printf("[net] -> Calling tcp_input\n");
-            return tcp_input(dev, data + (ip->ip_verhlen & 0x0F) * 4,
+            return tcp_input(dev, ntohl(ip->ip_src),
+                             data + (ip->ip_verhlen & 0x0F) * 4,
                              len - (ip->ip_verhlen & 0x0F) * 4);
         default:
             printf("[net] Unknown IP protocol: %d\n", ip->ip_proto);
@@ -553,7 +555,16 @@ int ip_output(net_device_t *dev, uint32_t dst_ip, uint8_t protocol,
     }
 
     // 🔥 解析目标MAC地址（使用新的 ARP cache lookup）
-    uint8_t *dst_mac = arp_cache_lookup(net_dst);
+    uint8_t multicast_mac[ETH_ALEN];
+    uint8_t *dst_mac;
+    if ((dst_ip & 0xf0000000u) == 0xe0000000u) {
+        multicast_mac[0] = 0x01; multicast_mac[1] = 0x00;
+        multicast_mac[2] = 0x5e; multicast_mac[3] = (uint8_t)((dst_ip >> 16) & 0x7f);
+        multicast_mac[4] = (uint8_t)(dst_ip >> 8); multicast_mac[5] = (uint8_t)dst_ip;
+        dst_mac = multicast_mac;
+    } else {
+        dst_mac = arp_cache_lookup(net_dst);
+    }
 
     if (!dst_mac) {
         // 没有 MAC，先发送 ARP 请求
@@ -896,13 +907,19 @@ int udp_output(net_device_t *dev, uint32_t dst_ip, uint16_t src_port,
 /**
  * @brief TCP输入处理
  */
-int tcp_input(net_device_t *dev, uint8_t *data, uint32_t len) {
+extern int net_tcp_client_input(net_device_t *dev, uint32_t src_ip,
+                                uint8_t *data, uint32_t len);
+
+int tcp_input(net_device_t *dev, uint32_t src_ip, uint8_t *data, uint32_t len) {
     tcp_hdr_t *tcp = (tcp_hdr_t *)data;
 
     if (len < sizeof(tcp_hdr_t)) {
         printf("[net] TCP packet too short\n");
         return -1;
     }
+
+    if (net_tcp_client_input(dev, src_ip, data, len) > 0)
+        return 0;
 
     uint8_t tcp_hdr_len = (tcp->tcp_off >> 4) * 4;
 
@@ -960,8 +977,8 @@ static uint16_t tcp_checksum(net_device_t *dev, uint32_t dst_ip,
         uint16_t tcp_len;
     } pseudo_hdr;
 
-    pseudo_hdr.src_ip = dev->ip_addr;
-    pseudo_hdr.dst_ip = dst_ip;
+    pseudo_hdr.src_ip = htonl(dev->ip_addr);
+    pseudo_hdr.dst_ip = htonl(dst_ip);
     pseudo_hdr.zero = 0;
     pseudo_hdr.protocol = IPPROTO_TCP;
     pseudo_hdr.tcp_len = htons(len);
