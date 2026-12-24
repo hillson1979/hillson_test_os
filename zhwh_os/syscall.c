@@ -34,6 +34,10 @@ extern uint32_t ticks;
 #define PIT_FREQUENCY 100u
 #endif
 
+/* A syscall must not depend exclusively on PIT progress.  This is only a
+ * short best-effort drain for an already-full asynchronous network queue. */
+#define SYS_UDP_RETRY_PROGRESS_LIMIT 512u
+
 static uint32_t graph_trace_clock(void)
 {
     uint32_t lo, hi;
@@ -405,8 +409,11 @@ void syscall_dispatch(struct trapframe *tf) {
              * all TCP deadlines need timer/USB interrupts from the very first
              * operation in this syscall. */
             __asm__ volatile("sti" ::: "memory");
-            printer_log_enable();
+            printer_log_begin();
             netdebug_info("[printer] SYS_PRINTER_TEST entered index=%d\n", (int)arg1);
+            /* Make the command boundary visible before TCP work starts.  The
+             * UDP path is asynchronous, so this cannot wait on the NIC. */
+            printer_log_poll_now();
             if (printer_discovery_get((int)arg1, &item) < 0) {
                 netdebug_error("[printer] test rejected: invalid cached index=%d\n", (int)arg1);
                 result = -1;
@@ -436,9 +443,10 @@ void syscall_dispatch(struct trapframe *tf) {
             int result;
 
             __asm__ volatile("sti" ::: "memory");
-            printer_log_enable();
+            printer_log_begin();
             netdebug_info("[printer] SYS_PRINTER_PRINT_TEXT entered index=%d bytes=%u\n",
                           (int)arg1, length);
+            printer_log_poll_now();
             if (!arg2 || !length || length > PRINTER_TEXT_MAX) {
                 netdebug_error("[printer] text rejected: invalid length=%u max=%u\n",
                                length, PRINTER_TEXT_MAX);
@@ -1686,20 +1694,22 @@ void syscall_dispatch(struct trapframe *tf) {
                                  (uint8_t *)data, len);
             if (ret == -EAGAIN) {
                 uint32_t retry_start;
+                uint32_t retry_progress = 0;
 
                 /* int 0x80 arrives with IF clear.  Give asynchronous USB TX,
                  * RX and ARP a short, strictly bounded chance to free a queue
-                 * slot.  Interrupts stay enabled so HID input and PIT ticks
-                 * continue; the desktop is never held in an infinite wait. */
+                 * slot.  The iteration guard is independent of PIT ticks, so
+                 * a broken timer path can never freeze the terminal. */
                 __asm__ volatile("sti" ::: "memory");
-                retry_start = ticks;
+                retry_start = *(volatile uint32_t *)&ticks;
                 do {
                     net_poll_rx(dev);
                     arp_pending_poll();
                     ret = udp_output(dev, dst_ip, src_port, port,
                                      (uint8_t *)data, len);
                 } while (ret == -EAGAIN &&
-                         (uint32_t)(ticks - retry_start) <
+                         ++retry_progress < SYS_UDP_RETRY_PROGRESS_LIMIT &&
+                         (uint32_t)(*(volatile uint32_t *)&ticks - retry_start) <
                              (PIT_FREQUENCY / 2u));
                 __asm__ volatile("cli" ::: "memory");
             }

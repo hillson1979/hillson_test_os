@@ -28,6 +28,7 @@
 #define NETDEBUG_FLUSH_BUDGET 1     // never burst diagnostics into the data TX queue
 #define NETDEBUG_FLUSH_INTERVAL ((PIT_FREQUENCY / 20u) ? \
                                  (PIT_FREQUENCY / 20u) : 1u)
+#define NETDEBUG_FLUSH_POLL_INTERVAL 256u
 
 // 调试级别
 typedef enum {
@@ -91,6 +92,7 @@ static uint32_t netdebug_arp_target;
 static uint32_t netdebug_last_arp_request;
 static int netdebug_arp_started;
 static uint32_t netdebug_last_flush_tick;
+static uint32_t netdebug_polls_since_flush;
 
 // ==================== 内部辅助函数 ====================
 
@@ -250,8 +252,9 @@ static int netdebug_send_one(netdebug_msg_t *msg) {
 /**
  * @brief 刷新消息队列（发送所有挂起的消息）
  */
-static void netdebug_flush_queue(void) {
+static int netdebug_flush_queue(void) {
     int budget = NETDEBUG_FLUSH_BUDGET;
+    int sent = 0;
     while (netdebug_ctx.queue_count > 0 && budget-- > 0) {
         netdebug_msg_t *msg = &netdebug_ctx.msg_queue[netdebug_ctx.queue_head];
         if (netdebug_send_one(msg) < 0)
@@ -260,7 +263,9 @@ static void netdebug_flush_queue(void) {
         // 移动队列头
         netdebug_ctx.queue_head = (netdebug_ctx.queue_head + 1) % NETDEBUG_MSG_QUEUE_SIZE;
         netdebug_ctx.queue_count--;
+        sent++;
     }
+    return sent;
 }
 
 // ==================== 公共 API ====================
@@ -282,6 +287,7 @@ int netdebug_init(void) {
     netdebug_last_arp_request = 0;
     netdebug_arp_started = 0;
     netdebug_last_flush_tick = 0;
+    netdebug_polls_since_flush = 0;
 
     printf("[netdebug] Network debug interface initialized\n");
     printf("[netdebug]   Default destination: %d.%d.%d.%d:%d\n",
@@ -324,6 +330,25 @@ void netdebug_set_dest(uint32_t ip, uint16_t port) {
     netdebug_ctx.dest_port = port;
 }
 
+void netdebug_reset_pending(void) {
+    if (netdebug_ctx.queue_count > 0)
+        netdebug_ctx.total_dropped += (uint32_t)netdebug_ctx.queue_count;
+    netdebug_ctx.queue_head = 0;
+    netdebug_ctx.queue_tail = 0;
+    netdebug_ctx.queue_count = 0;
+    netdebug_last_flush_tick = 0;
+    netdebug_polls_since_flush = 0;
+}
+
+void netdebug_poll_now(void) {
+    if (!netdebug_ctx.enabled || netdebug_ctx.queue_count <= 0)
+        return;
+    if (netdebug_flush_queue() > 0) {
+        netdebug_last_flush_tick = ticks;
+        netdebug_polls_since_flush = 0;
+    }
+}
+
 void netdebug_poll(void) {
     if (!netdebug_ctx.enabled || netdebug_ctx.queue_count <= 0)
         return;
@@ -333,10 +358,13 @@ void netdebug_poll(void) {
      * actual IPP packet fail with -EAGAIN. */
     if (netdebug_last_flush_tick != 0 &&
         (uint32_t)(ticks - netdebug_last_flush_tick) <
-            NETDEBUG_FLUSH_INTERVAL)
+            NETDEBUG_FLUSH_INTERVAL &&
+        ++netdebug_polls_since_flush < NETDEBUG_FLUSH_POLL_INTERVAL)
         return;
-    netdebug_last_flush_tick = ticks;
-    netdebug_flush_queue();
+    if (netdebug_flush_queue() > 0) {
+        netdebug_last_flush_tick = ticks;
+        netdebug_polls_since_flush = 0;
+    }
 }
 
 /**

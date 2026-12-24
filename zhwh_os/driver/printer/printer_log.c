@@ -17,10 +17,20 @@ void printer_log_enable(void)
      * ERROR is zero, so this setting keeps ERROR/WARN/INFO/DEBUG visible. */
     netdebug_set_level(NETDEBUG_LEVEL_ERROR);
     netdebug_enable(1);
-    netdebug_info("[printer] UDP diagnostics destination=192.168.0.104:9999\n");
+}
+
+void printer_log_begin(void)
+{
+    printer_log_enable();
+    netdebug_reset_pending();
 }
 
 void printer_log_poll(void)
 {
     netdebug_poll();
+}
+
+void printer_log_poll_now(void)
+{
+    netdebug_poll_now();
 }

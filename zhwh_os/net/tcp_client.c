@@ -10,6 +10,65 @@ enum { TCP_CLIENT_CLOSED, TCP_CLIENT_SYN_SENT, TCP_CLIENT_ESTABLISHED,
 
 static struct net_tcp_client *active_client;
 
+/* Timer IRQs are expected to advance ticks, but a synchronous syscall must
+ * still have a hard escape hatch if that interrupt path is broken.  Count
+ * consecutive progress iterations with no tick change; reset the counter as
+ * soon as the clock advances so normal TCP timeouts keep their full duration. */
+#define TCP_STALLED_PROGRESS_LIMIT 5000000u
+/* Fallback only when PIT ticks stop.  Twenty million TSC cycles per kernel
+ * tick gives a multi-second ACK window on typical 2-4 GHz hardware while
+ * still providing a finite deadline if timer IRQ delivery is broken. */
+#define TCP_FALLBACK_TSC_PER_TICK 20000000ull
+
+struct tcp_deadline {
+    uint32_t start;
+    uint32_t last;
+    uint32_t stalled_progress;
+    uint64_t start_tsc;
+};
+
+static uint64_t tcp_read_tsc(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static uint32_t tcp_ticks_now(void)
+{
+    /* ticks is written by an interrupt handler.  The legacy declaration is
+     * not volatile, so force an actual load at every deadline check. */
+    return *(volatile uint32_t *)&ticks;
+}
+
+static void tcp_deadline_start(struct tcp_deadline *deadline)
+{
+    deadline->start = tcp_ticks_now();
+    deadline->last = deadline->start;
+    deadline->stalled_progress = 0;
+    deadline->start_tsc = tcp_read_tsc();
+}
+
+/* 0 = continue, 1 = tick timeout, 2 = timer/progress guard timeout. */
+static int tcp_deadline_expired(struct tcp_deadline *deadline,
+                                uint32_t timeout)
+{
+    uint32_t now = tcp_ticks_now();
+    if ((uint32_t)(now - deadline->start) >= timeout)
+        return 1;
+    if (now != deadline->last) {
+        deadline->last = now;
+        deadline->stalled_progress = 0;
+        return 0;
+    }
+    if ((uint64_t)(tcp_read_tsc() - deadline->start_tsc) >=
+        (uint64_t)timeout * TCP_FALLBACK_TSC_PER_TICK)
+        return 2;
+    if (++deadline->stalled_progress >= TCP_STALLED_PROGRESS_LIMIT)
+        return 2;
+    return 0;
+}
+
 static void tcp_progress(net_device_t *dev)
 {
     net_poll_rx(dev);
@@ -20,10 +79,15 @@ static void tcp_progress(net_device_t *dev)
 static int tcp_wait(net_device_t *dev, volatile uint8_t *value,
                     uint8_t wanted, uint32_t timeout)
 {
-    uint32_t start = ticks;
+    struct tcp_deadline deadline;
+    tcp_deadline_start(&deadline);
     while (*value != wanted) {
-        if ((uint32_t)(ticks - start) >= timeout)
+        int expired = tcp_deadline_expired(&deadline, timeout);
+        if (expired) {
+            if (expired == 2)
+                netdebug_error("[printer] TCP state wait aborted: timer did not advance\n");
             return -1;
+        }
         tcp_progress(dev);
     }
     return 0;
@@ -47,15 +111,19 @@ static int tcp_emit_wait(struct net_tcp_client *c, uint8_t flags,
                          uint32_t timeout)
 {
     net_device_t *dev = net_device_get_default();
-    uint32_t start = ticks;
+    struct tcp_deadline deadline;
     int result;
 
     if (!dev) return -1;
+    tcp_deadline_start(&deadline);
     for (;;) {
         result = tcp_emit(c, flags, data, length);
         if (result >= 0) return 0;
         if (result != -EAGAIN) return result;
-        if ((uint32_t)(ticks - start) >= timeout) return result;
+        if (tcp_deadline_expired(&deadline, timeout)) {
+            netdebug_error("[printer] TCP TX queue remained busy; aborting send\n");
+            return result;
+        }
         tcp_progress(dev);
     }
 }
@@ -67,8 +135,8 @@ int net_tcp_connect(struct net_tcp_client *c, uint32_t ip, uint16_t port,
     if (!c || !dev || !ip || !port || active_client) return -1;
     memset(c, 0, sizeof(*c));
     c->remote_ip = ip; c->remote_port = port;
-    c->local_port = (uint16_t)(49152u + (ticks & 8191u));
-    c->send_sequence = ticks ^ 0x48504d30u;
+    c->local_port = (uint16_t)(49152u + (tcp_ticks_now() & 8191u));
+    c->send_sequence = tcp_ticks_now() ^ 0x48504d30u;
     c->state = TCP_CLIENT_SYN_SENT;
     active_client = c;
     if (tcp_emit_wait(c, TCP_SYN, 0, 0, timeout) < 0 ||
@@ -88,12 +156,18 @@ int net_tcp_send(struct net_tcp_client *c, const void *data, uint32_t length,
     while (length) {
         uint32_t chunk = length > 1200u ? 1200u : length;
         uint32_t expected = c->send_sequence + chunk;
-        uint32_t start = ticks;
+        struct tcp_deadline deadline;
         int emit_result = tcp_emit_wait(c, TCP_ACK | TCP_PSH, p, chunk,
                                         timeout);
         if (emit_result < 0) return emit_result;
+        tcp_deadline_start(&deadline);
         while (c->acknowledged_sequence < expected) {
-            if (c->reset || (uint32_t)(ticks - start) >= timeout) return -3;
+            int expired = tcp_deadline_expired(&deadline, timeout);
+            if (c->reset || expired) {
+                if (expired == 2)
+                    netdebug_error("[printer] TCP ACK wait aborted: timer did not advance\n");
+                return -3;
+            }
             tcp_progress(dev);
         }
         c->send_sequence = expected; p += chunk; length -= chunk;
@@ -105,11 +179,18 @@ int net_tcp_receive(struct net_tcp_client *c, void *buffer, uint32_t capacity,
                     uint32_t timeout)
 {
     net_device_t *dev = net_device_get_default();
-    uint32_t start = ticks, count;
+    struct tcp_deadline deadline;
+    uint32_t count;
     if (!c || c != active_client || !buffer || !capacity) return -1;
+    tcp_deadline_start(&deadline);
     while (!c->receive_length && !c->reset &&
            c->state != TCP_CLIENT_CLOSED) {
-        if ((uint32_t)(ticks - start) >= timeout) return 0;
+        int expired = tcp_deadline_expired(&deadline, timeout);
+        if (expired) {
+            if (expired == 2)
+                netdebug_error("[printer] TCP receive aborted: timer did not advance\n");
+            return 0;
+        }
         tcp_progress(dev);
     }
     if (c->reset) return -2;

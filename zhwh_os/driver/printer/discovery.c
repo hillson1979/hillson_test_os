@@ -254,7 +254,7 @@ int printer_discovery_scan(uint32_t timeout_ticks)
     uint8_t query[128], response[NET_SOCKET_DGRAM_MAX];
     struct net_sockaddr source; net_device_t *dev = net_device_get_default();
     uint32_t at = 12, start; int socket_fd, result;
-    printer_log_enable();
+    printer_log_begin();
     if (!dev || !dev->ip_addr) {
         netdebug_error("[printer] scan aborted: no configured IPv4 interface\n");
         return -1;

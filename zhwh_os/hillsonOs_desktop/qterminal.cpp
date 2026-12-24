@@ -569,7 +569,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  exec <path>   - run ELF program\n");
         appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
         appendOutput("  printer scan | list | status <index> | test <index>\n");
-        appendOutput("  printer print <index> <txt-path> - print text/plain (max 4096 bytes)\n");
+        appendOutput("  printer print <index> <txt-path> - print text/plain (built-in: /test.txt)\n");
         return;
     }
     if (cmd[0]=='p' && cmd[1]=='r' && cmd[2]=='i' && cmd[3]=='n' &&
@@ -601,8 +601,24 @@ void QTerminal::runBuiltin(const char *cmd) {
             while(*p>='0'&&*p<='9'){index=index*10+(*p++-'0');++digits;}
             while(*p==' ')++p;
             if(!digits||!*p){appendOutput("Usage: printer print <index> <txt-path>\n");return;}
-            int fd=open(p,O_RDONLY);
-            if(fd<0){appendOutput("Cannot open text file: ");appendOutput(p);appendOutput("\n");return;}
+            /* The terminal has no per-process working directory yet.  Treat
+             * a simple relative name as a file in the ramfs root so both
+             * `test.txt` and `/test.txt` select the built-in test document. */
+            char resolvedPath[256]; const char *path=p;
+            if(*p!='/') {
+                int pathLength=0;
+                while(p[pathLength]&&pathLength<(int)sizeof(resolvedPath)-2)
+                    ++pathLength;
+                if(p[pathLength]){appendOutput("Text file path is too long.\n");return;}
+                resolvedPath[0]='/';
+                for(int i=0;i<=pathLength;++i)resolvedPath[i+1]=p[i];
+                path=resolvedPath;
+            }
+            int fd=open(path,O_RDONLY);
+            /* SYS_OPEN returns -1 on failure.  A valid opaque kernel file
+             * handle can have its sign bit set, so fd<0 is not a safe test. */
+            if(fd==-1){appendOutput("Cannot open text file: ");appendOutput(path);
+                appendOutput(". Built-in test file is /test.txt; run `ls /`.\n");return;}
             int total=0,n=0;
             while(total<(int)sizeof(g_printerTextBuffer) &&
                   (n=read(fd,g_printerTextBuffer+total,

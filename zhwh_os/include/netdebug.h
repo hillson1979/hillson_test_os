@@ -24,9 +24,19 @@ void netdebug_enable(int enable);          // 启用/禁用
 void netdebug_set_level(int level);        // 设置最低输出级别
 void netdebug_set_dest(uint32_t ip, uint16_t port);  // 设置目标 IP:Port
 
+/* Start a fresh diagnostic session.  This deliberately drops stale queued
+ * messages from an earlier synchronous command so its entry line cannot be
+ * hidden behind a full queue. */
+void netdebug_reset_pending(void);
+
 /* Advance neighbour discovery and retry queued diagnostics without waiting.
  * Printer scan/TCP loops call this after their normal RX progress step. */
 void netdebug_poll(void);
+
+/* Try one queued datagram immediately, bypassing the normal rate limiter.
+ * The send remains non-blocking; an unresolved neighbour leaves the message
+ * queued for a later poll. */
+void netdebug_poll_now(void);
 
 // 核心输出函数（类似 printf）
 void netdebug_printf(int level, const char *fmt, ...);

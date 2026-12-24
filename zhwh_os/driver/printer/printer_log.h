@@ -5,7 +5,14 @@
  * configured remote collector at 192.168.0.104:9999. */
 void printer_log_enable(void);
 
+/* Enable diagnostics and discard stale lines from the previous printer
+ * command.  Call once at the outer command boundary, not inside a driver. */
+void printer_log_begin(void);
+
 /* Retry queued UDP diagnostics after the network driver has made progress. */
 void printer_log_poll(void);
+
+/* Immediately attempt one queued UDP line without blocking. */
+void printer_log_poll_now(void);
 
 #endif
