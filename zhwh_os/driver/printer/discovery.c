@@ -263,7 +263,7 @@ int printer_discovery_scan(uint32_t timeout_ticks)
     netdebug_info("[printer] mDNS query sent to 224.0.0.251:5353 bytes=%u\n", at);
     start = ticks;
     while ((uint32_t)(ticks - start) < timeout_ticks) {
-        net_poll_rx(dev); arp_pending_poll();
+        net_poll_rx(dev); arp_pending_poll(); printer_log_poll();
         result = net_socket_recvfrom(0x50524e54u, socket_fd, response,
                                      sizeof(response), &source);
         if (result > 0) {

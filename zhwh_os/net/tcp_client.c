@@ -2,6 +2,7 @@
 #include "net.h"
 #include "string.h"
 #include "kernel/task.h"
+#include "netdebug.h"
 
 enum { TCP_CLIENT_CLOSED, TCP_CLIENT_SYN_SENT, TCP_CLIENT_ESTABLISHED,
        TCP_CLIENT_FIN_WAIT };
@@ -12,6 +13,7 @@ static void tcp_progress(net_device_t *dev)
 {
     net_poll_rx(dev);
     arp_pending_poll();
+    netdebug_poll();
 }
 
 static int tcp_wait(net_device_t *dev, volatile uint8_t *value,

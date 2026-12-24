@@ -5,4 +5,7 @@
  * configured remote collector at 192.168.0.104:9999. */
 void printer_log_enable(void);
 
+/* Retry queued UDP diagnostics after the network driver has made progress. */
+void printer_log_poll(void);
+
 #endif

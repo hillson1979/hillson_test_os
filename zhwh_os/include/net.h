@@ -251,12 +251,15 @@ int tcp_output(net_device_t *dev, uint32_t dst_ip, uint16_t src_port,
 int arp_request(net_device_t *dev, uint32_t ip_addr);
 void arp_handle(net_device_t *dev, uint8_t *data, uint32_t len);
 uint8_t *arp_cache_lookup(uint32_t ip);
+/* Quiet neighbour-cache probe for asynchronous users such as netdebug. */
+int arp_cache_contains(uint32_t ip);
 void arp_send_request(net_device_t *dev, uint32_t target_ip);
 int arp_cache_snapshot(net_arp_info_t *entries, int capacity);
 int arp_cache_clear(uint32_t ip, int clear_all);
 int arp_cache_set_static(uint32_t ip, const uint8_t *mac);
 int arp_resolve(net_device_t *dev, uint32_t ip);
 void arp_pending_poll(void);
+int arp_pending_count(void);
 
 // 🔥 通用网络设备轮询接收和诊断
 void net_poll_rx(net_device_t *dev);

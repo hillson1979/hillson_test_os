@@ -15,6 +15,7 @@
 #include "../include/printf.h"
 #include "../include/string.h"
 #include "../include/kmalloc.h"
+#include <kernel/task.h>
 
 // ==================== 配置 ====================
 
@@ -83,6 +84,9 @@ static netdebug_context_t netdebug_ctx = {
 
 // 网络设备指针（延迟初始化）
 static net_device_t *netdebug_dev = NULL;
+static uint32_t netdebug_arp_target;
+static uint32_t netdebug_last_arp_request;
+static int netdebug_arp_started;
 
 // ==================== 内部辅助函数 ====================
 
@@ -183,18 +187,47 @@ static int netdebug_enqueue(int level, const char *message, uint32_t len) {
  * @brief 发送队列中的一条消息
  */
 static int netdebug_send_one(netdebug_msg_t *msg) {
-    if (!netdebug_dev) {
-        // 尝试获取默认网络设备
-        netdebug_dev = net_device_get_default();
-        if (!netdebug_dev) {
-            return -1;
-        }
+    net_device_t *current_dev = net_device_get_default();
+    uint32_t dest_ip;
+    uint32_t next_hop;
+
+    /* Wi-Fi may become the default device only after `wifi connect`. */
+    if (!current_dev || !current_dev->send || !current_dev->ip_addr ||
+        !current_dev->netmask) {
+        netdebug_dev = NULL;
+        return -1;
     }
+    netdebug_dev = current_dev;
 
     // 发送 UDP 数据包
-    uint32_t dest_ip = (netdebug_ctx.dest_ip == 0xFFFFFFFF) ?
-                       0xFFFFFFFF :  // 广播
-                       netdebug_ctx.dest_ip;
+    dest_ip = netdebug_ctx.dest_ip;
+
+    /* Do not hand every queued log line to ip_output while the collector's
+     * MAC address is unknown.  Each such call would otherwise consume one
+     * of the eight generic ARP-pending slots and eventually return -EAGAIN.
+     * Keep the messages in netdebug's own queue and resolve one neighbour. */
+    if (dest_ip != 0xffffffffu &&
+        (dest_ip & 0xf0000000u) != 0xe0000000u) {
+        if ((dest_ip & netdebug_dev->netmask) ==
+            (netdebug_dev->ip_addr & netdebug_dev->netmask))
+            next_hop = dest_ip;
+        else
+            next_hop = netdebug_dev->gateway;
+        if (!next_hop)
+            return -1;
+        if (!arp_cache_contains(next_hop)) {
+            if (!netdebug_arp_started || netdebug_arp_target != next_hop ||
+                (uint32_t)(ticks - netdebug_last_arp_request) >=
+                    (PIT_FREQUENCY / 4u)) {
+                arp_send_request(netdebug_dev, next_hop);
+                netdebug_arp_target = next_hop;
+                netdebug_last_arp_request = ticks;
+                netdebug_arp_started = 1;
+            }
+            return -1;
+        }
+        netdebug_arp_started = 0;
+    }
 
     int ret = udp_output(netdebug_dev, dest_ip,
                          NETDEBUG_PORT,  // 源端口
@@ -216,7 +249,8 @@ static int netdebug_send_one(netdebug_msg_t *msg) {
 static void netdebug_flush_queue(void) {
     while (netdebug_ctx.queue_count > 0) {
         netdebug_msg_t *msg = &netdebug_ctx.msg_queue[netdebug_ctx.queue_head];
-        netdebug_send_one(msg);
+        if (netdebug_send_one(msg) < 0)
+            break;
 
         // 移动队列头
         netdebug_ctx.queue_head = (netdebug_ctx.queue_head + 1) % NETDEBUG_MSG_QUEUE_SIZE;
@@ -238,6 +272,10 @@ int netdebug_init(void) {
     netdebug_ctx.min_level = NETDEBUG_LEVEL_INFO;
     netdebug_ctx.dest_ip = 0xFFFFFFFF;  // 默认广播
     netdebug_ctx.dest_port = NETDEBUG_PORT;
+    netdebug_dev = NULL;
+    netdebug_arp_target = 0;
+    netdebug_last_arp_request = 0;
+    netdebug_arp_started = 0;
 
     printf("[netdebug] Network debug interface initialized\n");
     printf("[netdebug]   Default destination: %d.%d.%d.%d:%d\n",
@@ -271,8 +309,19 @@ void netdebug_set_level(int level) {
  * @brief 设置目标 IP 地址
  */
 void netdebug_set_dest(uint32_t ip, uint16_t port) {
+    if (netdebug_ctx.dest_ip != ip) {
+        netdebug_arp_target = 0;
+        netdebug_last_arp_request = 0;
+        netdebug_arp_started = 0;
+    }
     netdebug_ctx.dest_ip = ip;
     netdebug_ctx.dest_port = port;
+}
+
+void netdebug_poll(void) {
+    if (!netdebug_ctx.enabled || netdebug_ctx.queue_count <= 0)
+        return;
+    netdebug_flush_queue();
 }
 
 /**

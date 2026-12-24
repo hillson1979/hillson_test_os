@@ -1307,6 +1307,28 @@ void arp_pending_poll(void) {
     }
 }
 
+int arp_pending_count(void) {
+    int count = 0;
+    for (int i = 0; i < ARP_PENDING_MAX; ++i)
+        if (arp_pending[i].used)
+            ++count;
+    return count;
+}
+
+int arp_cache_contains(uint32_t ip) {
+    for (int i = 0; i < ARP_TABLE_SIZE; ++i) {
+        if (!arp_table[i].valid || arp_table[i].ip != ip)
+            continue;
+        if (arp_table[i].is_static)
+            return 1;
+        if ((uint32_t)(ticks - arp_updated_at[i]) < ARP_CACHE_TTL_TICKS)
+            return 1;
+        arp_table[i].valid = 0;
+        arp_updated_at[i] = 0;
+    }
+    return 0;
+}
+
 int arp_cache_snapshot(net_arp_info_t *entries, int capacity) {
     int count = 0;
     if (!entries || capacity <= 0) return -1;

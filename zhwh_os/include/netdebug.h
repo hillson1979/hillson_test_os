@@ -24,6 +24,10 @@ void netdebug_enable(int enable);          // 启用/禁用
 void netdebug_set_level(int level);        // 设置最低输出级别
 void netdebug_set_dest(uint32_t ip, uint16_t port);  // 设置目标 IP:Port
 
+/* Advance neighbour discovery and retry queued diagnostics without waiting.
+ * Printer scan/TCP loops call this after their normal RX progress step. */
+void netdebug_poll(void);
+
 // 核心输出函数（类似 printf）
 void netdebug_printf(int level, const char *fmt, ...);
 
