@@ -2,6 +2,7 @@
 #include "net.h"
 #include "string.h"
 #include "kernel/task.h"
+#include "kernel/errno.h"
 #include "netdebug.h"
 
 enum { TCP_CLIENT_CLOSED, TCP_CLIENT_SYN_SENT, TCP_CLIENT_ESTABLISHED,
@@ -38,6 +39,27 @@ static int tcp_emit(struct net_tcp_client *c, uint8_t flags,
                       (uint8_t *)data, length);
 }
 
+/* AIC8800DC submission is asynchronous and its small TX queue can be busy
+ * for a few progress iterations.  Treat -EAGAIN as back-pressure instead of
+ * turning it into an immediate IPP failure. */
+static int tcp_emit_wait(struct net_tcp_client *c, uint8_t flags,
+                         const void *data, uint32_t length,
+                         uint32_t timeout)
+{
+    net_device_t *dev = net_device_get_default();
+    uint32_t start = ticks;
+    int result;
+
+    if (!dev) return -1;
+    for (;;) {
+        result = tcp_emit(c, flags, data, length);
+        if (result >= 0) return 0;
+        if (result != -EAGAIN) return result;
+        if ((uint32_t)(ticks - start) >= timeout) return result;
+        tcp_progress(dev);
+    }
+}
+
 int net_tcp_connect(struct net_tcp_client *c, uint32_t ip, uint16_t port,
                     uint32_t timeout)
 {
@@ -49,7 +71,7 @@ int net_tcp_connect(struct net_tcp_client *c, uint32_t ip, uint16_t port,
     c->send_sequence = ticks ^ 0x48504d30u;
     c->state = TCP_CLIENT_SYN_SENT;
     active_client = c;
-    if (tcp_emit(c, TCP_SYN, 0, 0) < 0 ||
+    if (tcp_emit_wait(c, TCP_SYN, 0, 0, timeout) < 0 ||
         tcp_wait(dev, &c->state, TCP_CLIENT_ESTABLISHED, timeout) < 0) {
         active_client = 0; c->state = TCP_CLIENT_CLOSED; return -2;
     }
@@ -67,7 +89,9 @@ int net_tcp_send(struct net_tcp_client *c, const void *data, uint32_t length,
         uint32_t chunk = length > 1200u ? 1200u : length;
         uint32_t expected = c->send_sequence + chunk;
         uint32_t start = ticks;
-        if (tcp_emit(c, TCP_ACK | TCP_PSH, p, chunk) < 0) return -2;
+        int emit_result = tcp_emit_wait(c, TCP_ACK | TCP_PSH, p, chunk,
+                                        timeout);
+        if (emit_result < 0) return emit_result;
         while (c->acknowledged_sequence < expected) {
             if (c->reset || (uint32_t)(ticks - start) >= timeout) return -3;
             tcp_progress(dev);

@@ -41,6 +41,7 @@ extern "C" void desktop_ai_load_pump(uint32_t percent, int force_redraw);
 static QDesktop *g_terminalDesktop;
 static char g_agentGatewayIP[16];
 static unsigned int g_agentRequestId;
+static char g_printerTextBuffer[4097];
 
 static void decstr(int v, char *out);
 
@@ -568,6 +569,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  exec <path>   - run ELF program\n");
         appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
         appendOutput("  printer scan | list | status <index> | test <index>\n");
+        appendOutput("  printer print <index> <txt-path> - print text/plain (max 4096 bytes)\n");
         return;
     }
     if (cmd[0]=='p' && cmd[1]=='r' && cmd[2]=='i' && cmd[3]=='n' &&
@@ -593,6 +595,34 @@ void QTerminal::runBuiltin(const char *cmd) {
                 decstr(items[i].port,x);appendOutput(x);appendOutput(items[i].path);appendOutput("\n");}
             return;
         }
+        bool print=a[0]=='p'&&a[1]=='r'&&a[2]=='i'&&a[3]=='n'&&a[4]=='t'&&a[5]==' ';
+        if(print) {
+            const char *p=a+6; int index=0,digits=0;
+            while(*p>='0'&&*p<='9'){index=index*10+(*p++-'0');++digits;}
+            while(*p==' ')++p;
+            if(!digits||!*p){appendOutput("Usage: printer print <index> <txt-path>\n");return;}
+            int fd=open(p,O_RDONLY);
+            if(fd<0){appendOutput("Cannot open text file: ");appendOutput(p);appendOutput("\n");return;}
+            int total=0,n=0;
+            while(total<(int)sizeof(g_printerTextBuffer) &&
+                  (n=read(fd,g_printerTextBuffer+total,
+                          (int)sizeof(g_printerTextBuffer)-total))>0)
+                total+=n;
+            close(fd);
+            if(n<0){appendOutput("Cannot read text file.\n");return;}
+            if(total==0){appendOutput("Text file is empty.\n");return;}
+            if(total>4096){appendOutput("Text file is too large; maximum is 4096 bytes.\n");return;}
+            appendOutput("Submitting text/plain file...\n");
+            int rc=printer_print_text(index,g_printerTextBuffer,total);
+            if(rc==0)appendOutput("Printer accepted the text file.\n");
+            else if(rc==-10)appendOutput("TCP connection failed.\n");
+            else if(rc==-11)appendOutput("Print data transmission failed.\n");
+            else if(rc==-12)appendOutput("No HTTP/IPP response.\n");
+            else if(rc==-13)appendOutput("Printer rejected text/plain; check UDP IPP status.\n");
+            else if(rc==-20)appendOutput("IPPS requires TLS, which is not available.\n");
+            else appendOutput("Invalid printer index, file length, or print failure.\n");
+            return;
+        }
         bool test=a[0]=='t'&&a[1]=='e'&&a[2]=='s'&&a[3]=='t'&&a[4]==' ';
         bool status=a[0]=='s'&&a[1]=='t'&&a[2]=='a'&&a[3]=='t'&&a[4]=='u'&&a[5]=='s'&&a[6]==' ';
         if(test||status){const char *p=a+(test?5:7);int index=0,digits=0;while(*p>='0'&&*p<='9'){index=index*10+(*p++-'0');++digits;}
@@ -608,7 +638,7 @@ void QTerminal::runBuiltin(const char *cmd) {
             struct printer_discovered item;if(printer_status(index,&item)<0){appendOutput("Invalid printer index.\n");return;}
             char x[16];appendOutput("Name: ");appendOutput(item.name);appendOutput("\nAddress: ");for(int o=3;o>=0;--o){decstr((item.address>>(o*8))&255,x);appendOutput(x);appendOutput(o?".":"\n");}
             appendOutput("Port: ");decstr(item.port,x);appendOutput(x);appendOutput("\nPath: ");appendOutput(item.path);appendOutput(item.secure?"\nProtocol: IPPS\n":"\nProtocol: IPP\n");return;}
-        appendOutput("Usage: printer scan | list | status <index> | test <index>\n");return;
+        appendOutput("Usage: printer scan | list | status <index> | test <index> | print <index> <txt-path>\n");return;
     }
     if (cmd[0]=='c' && cmd[1]=='l' && cmd[2]=='e' && cmd[3]=='a' && cmd[4]=='r') {
         m_bufLen = 0; m_buf[0] = 0;

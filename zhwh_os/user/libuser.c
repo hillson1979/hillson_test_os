@@ -950,6 +950,13 @@ int printer_test(int index) {
     return ret;
 }
 
+int printer_print_text(int index, const void *text, int length) {
+    int ret; __asm__ volatile("int $0x80" : "=a"(ret)
+        : "a"(SYS_PRINTER_PRINT_TEXT), "b"(index), "c"(text), "d"(length)
+        : "memory", "cc");
+    return ret;
+}
+
 void *sbrk(int increment) {
     void *ret;
     __asm__ volatile (

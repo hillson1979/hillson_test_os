@@ -25,7 +25,9 @@
 // 缓冲区配置
 #define NETDEBUG_BUF_SIZE  2048    // 单条消息最大长度
 #define NETDEBUG_MSG_QUEUE_SIZE 32  // 消息队列大小
-#define NETDEBUG_FLUSH_BUDGET 2     // keep printer/TCP traffic responsive
+#define NETDEBUG_FLUSH_BUDGET 1     // never burst diagnostics into the data TX queue
+#define NETDEBUG_FLUSH_INTERVAL ((PIT_FREQUENCY / 20u) ? \
+                                 (PIT_FREQUENCY / 20u) : 1u)
 
 // 调试级别
 typedef enum {
@@ -88,6 +90,7 @@ static net_device_t *netdebug_dev = NULL;
 static uint32_t netdebug_arp_target;
 static uint32_t netdebug_last_arp_request;
 static int netdebug_arp_started;
+static uint32_t netdebug_last_flush_tick;
 
 // ==================== 内部辅助函数 ====================
 
@@ -278,6 +281,7 @@ int netdebug_init(void) {
     netdebug_arp_target = 0;
     netdebug_last_arp_request = 0;
     netdebug_arp_started = 0;
+    netdebug_last_flush_tick = 0;
 
     printf("[netdebug] Network debug interface initialized\n");
     printf("[netdebug]   Default destination: %d.%d.%d.%d:%d\n",
@@ -323,6 +327,15 @@ void netdebug_set_dest(uint32_t ip, uint16_t port) {
 void netdebug_poll(void) {
     if (!netdebug_ctx.enabled || netdebug_ctx.queue_count <= 0)
         return;
+
+    /* UDP diagnostics share the AIC8800DC's eight-entry data TX queue with
+     * the printer TCP stream.  A tight log flush can otherwise make the
+     * actual IPP packet fail with -EAGAIN. */
+    if (netdebug_last_flush_tick != 0 &&
+        (uint32_t)(ticks - netdebug_last_flush_tick) <
+            NETDEBUG_FLUSH_INTERVAL)
+        return;
+    netdebug_last_flush_tick = ticks;
     netdebug_flush_queue();
 }
 
@@ -349,8 +362,7 @@ void netdebug_printf(int level, const char *fmt, ...) {
     // 添加到队列
     netdebug_enqueue(level, buffer, len);
 
-    // 立即刷新队列
-    netdebug_flush_queue();
+    /* Queue only.  Network progress paths call netdebug_poll(). */
 }
 
 /**
@@ -386,7 +398,6 @@ void netdebug_error(const char *fmt, ...) {
     va_end(args);
 
     netdebug_enqueue(NETDEBUG_LEVEL_ERROR, buffer, len);
-    netdebug_flush_queue();
 }
 
 /**
@@ -400,7 +411,6 @@ void netdebug_warn(const char *fmt, ...) {
     va_end(args);
 
     netdebug_enqueue(NETDEBUG_LEVEL_WARN, buffer, len);
-    netdebug_flush_queue();
 }
 
 /**
@@ -414,7 +424,6 @@ void netdebug_info(const char *fmt, ...) {
     va_end(args);
 
     netdebug_enqueue(NETDEBUG_LEVEL_INFO, buffer, len);
-    netdebug_flush_queue();
 }
 
 /**
@@ -428,7 +437,6 @@ void netdebug_debug(const char *fmt, ...) {
     va_end(args);
 
     netdebug_enqueue(NETDEBUG_LEVEL_DEBUG, buffer, len);
-    netdebug_flush_queue();
 }
 
 /**
@@ -482,7 +490,7 @@ void netdebug_dump(const void *ptr, uint32_t len) {
         netdebug_enqueue(NETDEBUG_LEVEL_DEBUG, line, offset);
     }
 
-    netdebug_flush_queue();
+    netdebug_poll();
 }
 
 /**

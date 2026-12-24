@@ -58,6 +58,8 @@ static uint32_t graph_trace_clock(void)
 #define SYS_PRINTER_LIST 111
 #define SYS_PRINTER_STATUS 112
 #define SYS_PRINTER_TEST 113
+#define SYS_PRINTER_PRINT_TEXT 114
+#define PRINTER_TEXT_MAX 4096u
 
 // PCI ???????????? I/O ??????
 #define CONFIG_ADDRESS 0xCF8
@@ -122,6 +124,7 @@ static int usb_mouse_y = 384;
 static uint8_t usb_mouse_buttons = 0;
 static int mouse_last_x = -1, mouse_last_y = -1, mouse_last_buttons = -1;
 static int desktop_usb_runtime_started = 0;
+static char printer_text_buffer[PRINTER_TEXT_MAX];
 // ???? ?????????????????????????????????????????????????????????????????????
 // ???? ?????????static?????????????????????????????????
 char current_net_device[16] = {0};
@@ -396,32 +399,75 @@ void syscall_dispatch(struct trapframe *tf) {
         }
         case SYS_PRINTER_TEST: {
             struct printer_discovered item;
+            int result;
+
+            /* int 0x80 enters with IF clear.  Logging, USB TX completion and
+             * all TCP deadlines need timer/USB interrupts from the very first
+             * operation in this syscall. */
+            __asm__ volatile("sti" ::: "memory");
             printer_log_enable();
             netdebug_info("[printer] SYS_PRINTER_TEST entered index=%d\n", (int)arg1);
             if (printer_discovery_get((int)arg1, &item) < 0) {
                 netdebug_error("[printer] test rejected: invalid cached index=%d\n", (int)arg1);
-                tf->eax = -1;
+                result = -1;
             }
             else if (item.secure) {
                 netdebug_error("[printer] test rejected: IPPS/TLS endpoint unsupported\n");
-                tf->eax = -20;
+                result = -20;
             }
             else {
-                /* TCP connect/send/receive deadlines use PIT ticks and Wi-Fi
-                 * RX completes from interrupt-driven USB work.  int 0x80 has
-                 * IF cleared, so keeping interrupts disabled here makes any
-                 * missing immediate ACK an infinite, input-freezing wait. */
-                __asm__ volatile("sti" ::: "memory");
                 netdebug_info("[printer] invoking IPP driver ip=%u.%u.%u.%u port=%u path=%s\n",
                               (item.address >> 24) & 255,
                               (item.address >> 16) & 255,
                               (item.address >> 8) & 255,
                               item.address & 255, item.port, item.path);
-                tf->eax = hp_laserjet_mfp_m30w_print_test_page_at(
-                              item.address, item.port, item.path);
-                __asm__ volatile("cli" ::: "memory");
-                netdebug_info("[printer] SYS_PRINTER_TEST returning rc=%d\n", tf->eax);
+                result = hp_laserjet_mfp_m30w_print_test_page_at(
+                             item.address, item.port, item.path);
             }
+            netdebug_info("[printer] SYS_PRINTER_TEST returning rc=%d\n", result);
+            printer_log_poll();
+            __asm__ volatile("cli" ::: "memory");
+            tf->eax = result;
+            break;
+        }
+        case SYS_PRINTER_PRINT_TEXT: {
+            struct printer_discovered item;
+            uint32_t length = arg3;
+            int result;
+
+            __asm__ volatile("sti" ::: "memory");
+            printer_log_enable();
+            netdebug_info("[printer] SYS_PRINTER_PRINT_TEXT entered index=%d bytes=%u\n",
+                          (int)arg1, length);
+            if (!arg2 || !length || length > PRINTER_TEXT_MAX) {
+                netdebug_error("[printer] text rejected: invalid length=%u max=%u\n",
+                               length, PRINTER_TEXT_MAX);
+                result = -21;
+            }
+            else if (printer_discovery_get((int)arg1, &item) < 0) {
+                netdebug_error("[printer] text rejected: invalid cached index=%d\n",
+                               (int)arg1);
+                result = -1;
+            }
+            else if (item.secure) {
+                netdebug_error("[printer] text rejected: IPPS/TLS endpoint unsupported\n");
+                result = -20;
+            }
+            else if (copy_from_user(printer_text_buffer,
+                                    (const void *)arg2, length) != 0) {
+                netdebug_error("[printer] text rejected: user copy failed\n");
+                result = -22;
+            }
+            else {
+                result = hp_laserjet_mfp_m30w_print_text_at(
+                             item.address, item.port, item.path,
+                             printer_text_buffer, length);
+            }
+            netdebug_info("[printer] SYS_PRINTER_PRINT_TEXT returning rc=%d\n",
+                          result);
+            printer_log_poll();
+            __asm__ volatile("cli" ::: "memory");
+            tf->eax = result;
             break;
         }
         case SYS_GET_TIME: {

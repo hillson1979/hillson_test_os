@@ -27,5 +27,8 @@ const struct hp_m30w_capabilities *hp_laserjet_mfp_m30w_capabilities(void);
 int hp_laserjet_mfp_m30w_print_test_page(void);
 int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t address, uint16_t port,
                                             const char *path);
+int hp_laserjet_mfp_m30w_print_text_at(uint32_t address, uint16_t port,
+                                       const char *path, const char *text,
+                                       uint32_t length);
 
 #endif

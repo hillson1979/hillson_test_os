@@ -86,7 +86,9 @@ static void build_printer_uri(char *uri, uint32_t ip, uint16_t port,
     uri[at] = 0;
 }
 
-static uint32_t build_ipp(uint8_t *out, const char *printer_uri)
+static uint32_t build_ipp(uint8_t *out, const char *printer_uri,
+                          const char *document_format,
+                          const char *job_name)
 {
     uint32_t at = 0;
     out[at++] = 2; out[at++] = 0;       /* IPP 2.0 */
@@ -97,8 +99,8 @@ static uint32_t build_ipp(uint8_t *out, const char *printer_uri)
     at = ipp_string(out, at, 0x48, "attributes-natural-language", "en");
     at = ipp_string(out, at, 0x45, "printer-uri", printer_uri);
     at = ipp_string(out, at, 0x42, "requesting-user-name", "hillson");
-    at = ipp_string(out, at, 0x49, "document-format", "application/pdf");
-    at = ipp_string(out, at, 0x42, "job-name", "Hillson OS test page");
+    at = ipp_string(out, at, 0x49, "document-format", document_format);
+    at = ipp_string(out, at, 0x42, "job-name", job_name);
     out[at++] = 3;                       /* end attributes */
     return at;
 }
@@ -195,8 +197,12 @@ static const char *ipp_status_name(uint16_t status)
     }
 }
 
-int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
-                                            const char *path)
+static int hp_m30w_print_document_at(uint32_t ip, uint16_t port,
+                                     const char *path,
+                                     const uint8_t *document,
+                                     uint32_t document_length,
+                                     const char *document_format,
+                                     const char *job_name)
 {
     struct hp_m30w_ipp_workspace *work = &ipp_workspace;
     uint32_t lock = 1;
@@ -212,17 +218,19 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
         netdebug_error("[printer] test rejected: IPP workspace busy\n");
         return -14;
     }
-    if (!ip || !port || !path || path[0] != '/') {
+    if (!ip || !port || !path || path[0] != '/' || !document ||
+        !document_length || !document_format || !job_name) {
         netdebug_error("[printer] test rejected: invalid endpoint\n");
         result = -1;
         goto out;
     }
-    netdebug_info("[printer] test start ip=%u.%u.%u.%u port=%u path=%s pdf_bytes=%u\n",
+    netdebug_info("[printer] job start ip=%u.%u.%u.%u port=%u path=%s format=%s bytes=%u\n",
                   (ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255,
-                  ip & 255, port, path, (uint32_t)sizeof(test_pdf) - 1u);
+                  ip & 255, port, path, document_format, document_length);
     build_printer_uri(work->printer_uri, ip, port, path);
-    ipp_length = build_ipp(work->ipp, work->printer_uri);
-    body_length = ipp_length + (uint32_t)sizeof(test_pdf) - 1u;
+    ipp_length = build_ipp(work->ipp, work->printer_uri, document_format,
+                           job_name);
+    body_length = ipp_length + document_length;
     netdebug_info("[printer] IPP printer-uri=%s\n", work->printer_uri);
     at = append_text(work->header, at, "POST ");
     at = append_text(work->header, at, path);
@@ -237,12 +245,28 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
         result = -10;
         goto out;
     }
-    netdebug_info("[printer] TCP connected; sending HTTP=%u IPP=%u PDF=%u bytes\n",
-                  at, ipp_length, (uint32_t)sizeof(test_pdf) - 1u);
-    if (net_tcp_send(&work->client, work->header, at, 3u * PIT_FREQUENCY) < 0 ||
-        net_tcp_send(&work->client, work->ipp, ipp_length, 3u * PIT_FREQUENCY) < 0 ||
-        net_tcp_send(&work->client, test_pdf, sizeof(test_pdf) - 1u, 3u * PIT_FREQUENCY) < 0) {
-        netdebug_error("[printer] TCP/IPP payload send failed\n");
+    netdebug_info("[printer] TCP connected; sending HTTP=%u IPP=%u document=%u bytes\n",
+                  at, ipp_length, document_length);
+    part = net_tcp_send(&work->client, work->header, at,
+                        3u * PIT_FREQUENCY);
+    if (part < 0) {
+        netdebug_error("[printer] HTTP header send failed rc=%d\n", part);
+        net_tcp_close(&work->client, PIT_FREQUENCY);
+        result = -11;
+        goto out;
+    }
+    part = net_tcp_send(&work->client, work->ipp, ipp_length,
+                        3u * PIT_FREQUENCY);
+    if (part < 0) {
+        netdebug_error("[printer] IPP attributes send failed rc=%d\n", part);
+        net_tcp_close(&work->client, PIT_FREQUENCY);
+        result = -11;
+        goto out;
+    }
+    part = net_tcp_send(&work->client, document, document_length,
+                        3u * PIT_FREQUENCY);
+    if (part < 0) {
+        netdebug_error("[printer] document payload send failed rc=%d\n", part);
         net_tcp_close(&work->client, PIT_FREQUENCY);
         result = -11;
         goto out;
@@ -287,7 +311,7 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
                   received > 11 ? work->response[10] : '?',
                   received > 11 ? work->response[11] : '?');
     if (response_result == 0) {
-        netdebug_info("[printer] test page accepted IPP=%u.%u status=0x%x\n",
+        netdebug_info("[printer] print job accepted IPP=%u.%u status=0x%x\n",
                       ipp_major, ipp_minor, ipp_status);
         result = 0;
         goto out;
@@ -303,6 +327,24 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
 out:
     __asm__ volatile("movl $0, %0" : "=m"(ipp_workspace_busy) :: "memory");
     return result;
+}
+
+int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
+                                            const char *path)
+{
+    return hp_m30w_print_document_at(
+        ip, port, path, (const uint8_t *)test_pdf,
+        (uint32_t)sizeof(test_pdf) - 1u, "application/pdf",
+        "Hillson OS test page");
+}
+
+int hp_laserjet_mfp_m30w_print_text_at(uint32_t ip, uint16_t port,
+                                       const char *path, const char *text,
+                                       uint32_t length)
+{
+    return hp_m30w_print_document_at(
+        ip, port, path, (const uint8_t *)text, length,
+        "text/plain", "Hillson OS text file");
 }
 
 int hp_laserjet_mfp_m30w_print_test_page(void)

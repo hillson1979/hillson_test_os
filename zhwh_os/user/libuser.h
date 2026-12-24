@@ -33,6 +33,7 @@
 #define SYS_PRINTER_LIST 111
 #define SYS_PRINTER_STATUS 112
 #define SYS_PRINTER_TEST 113
+#define SYS_PRINTER_PRINT_TEXT 114
 #define SYS_TTY_READ 99
 #define SYS_TTY_BIND 100
 #define SYS_SBRK 24      // sbrk — dynamic memory for user programs
@@ -205,6 +206,7 @@ int printer_scan(void);
 int printer_list(struct printer_discovered *items, int capacity);
 int printer_status(int index, struct printer_discovered *item);
 int printer_test(int index);
+int printer_print_text(int index, const void *text, int length);
 // int net_raw_dump_rx_desc(void);  // 🔥 暂时注释掉
 
 // 用户缓冲区描述符（用于安全传递大块数据）
