@@ -118,12 +118,27 @@ static void parse_txt(struct printer_discovered *item, const uint8_t *data,
     uint32_t at = 0;
     while (at < length) {
         uint32_t n = data[at++], start = at;
+        char capability[192];
         if (at + n > length) return;
         if (n > 3 && data[at] == 'r' && data[at+1] == 'p' && data[at+2] == '=') {
             uint32_t out = 0; at += 3; n -= 3;
             if (out + 1 < sizeof(item->path)) item->path[out++] = '/';
             while (n-- && out + 1 < sizeof(item->path)) item->path[out++] = (char)data[at++];
             item->path[out] = 0;
+        }
+        /* Capture the two fields that decide which test-page encoder to use.
+         * Do not store them in the userspace ABI yet; a compact UDP line is
+         * enough to select PDF, PWG Raster or Apple Raster on the next pass. */
+        if ((n > 4 && data[start] == 'p' && data[start + 1] == 'd' &&
+             data[start + 2] == 'l' && data[start + 3] == '=') ||
+            (n > 4 && data[start] == 'U' && data[start + 1] == 'R' &&
+             data[start + 2] == 'F' && data[start + 3] == '=')) {
+            uint32_t i, copy = n < sizeof(capability) - 1u ?
+                               n : sizeof(capability) - 1u;
+            for (i = 0; i < copy; ++i)
+                capability[i] = (char)data[start + i];
+            capability[copy] = 0;
+            netdebug_info("[printer] mDNS TXT %s\n", capability);
         }
         at = start + data[start - 1];
     }

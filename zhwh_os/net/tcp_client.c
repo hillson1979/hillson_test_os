@@ -100,6 +100,14 @@ int net_tcp_close(struct net_tcp_client *c, uint32_t timeout)
 {
     net_device_t *dev = net_device_get_default();
     if (!c || c != active_client) return -1;
+    /* A response may carry payload and FIN in the same segment.  The input
+     * path has already acknowledged that FIN and marked the client CLOSED;
+     * do not resurrect it as FIN_WAIT and wait for a second remote FIN. */
+    if (c->state == TCP_CLIENT_CLOSED || c->reset) {
+        active_client = 0;
+        c->state = TCP_CLIENT_CLOSED;
+        return 0;
+    }
     c->state = TCP_CLIENT_FIN_WAIT;
     (void)tcp_emit(c, TCP_FIN | TCP_ACK, 0, 0);
     (void)tcp_wait(dev, &c->state, TCP_CLIENT_CLOSED, timeout);

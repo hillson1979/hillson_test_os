@@ -179,6 +179,22 @@ static int response_ipp_status(const uint8_t *data, int length,
     return (*status < 0x0100u) ? 0 : 1;
 }
 
+static const char *ipp_status_name(uint16_t status)
+{
+    switch (status) {
+    case 0x0000: return "successful-ok";
+    case 0x0001: return "successful-ok-ignored-or-substituted-attributes";
+    case 0x0400: return "client-error-bad-request";
+    case 0x0401: return "client-error-forbidden";
+    case 0x0404: return "client-error-not-found";
+    case 0x040b: return "client-error-document-format-not-supported";
+    case 0x040c: return "client-error-attributes-or-values-not-supported";
+    case 0x0500: return "server-error-internal-error";
+    case 0x0503: return "server-error-version-not-supported";
+    default: return "unknown";
+    }
+}
+
 int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
                                             const char *path)
 {
@@ -250,7 +266,13 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
                                               &ipp_status);
         netdebug_info("[printer] HTTP/IPP receive part=%d total=%d parse=%d\n",
                       part, received, response_result);
-        if (response_result != -2) break;
+        if (response_result != -2) {
+            if (response_result == 0 || response_result == 1)
+                netdebug_info("[printer] IPP parsed version=%u.%u status=0x%x name=%s\n",
+                              ipp_major, ipp_minor, ipp_status,
+                              ipp_status_name(ipp_status));
+            break;
+        }
     }
     net_tcp_close(&work->client, PIT_FREQUENCY);
     if (received <= 0 || receive_error < 0) {
@@ -271,8 +293,9 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
         goto out;
     }
     if (response_result == 1)
-        netdebug_error("[printer] printer rejected job IPP=%u.%u status=0x%x\n",
-                       ipp_major, ipp_minor, ipp_status);
+        netdebug_error("[printer] printer rejected job IPP=%u.%u status=0x%x name=%s\n",
+                       ipp_major, ipp_minor, ipp_status,
+                       ipp_status_name(ipp_status));
     else
         netdebug_error("[printer] malformed/incomplete IPP response parse=%d bytes=%d\n",
                        response_result, received);
