@@ -155,6 +155,9 @@ int aic8800dc_wifi_status(void);
 /* True once the firmware boot sequence and post-boot handshake are done. */
 int aic8800dc_wifi_ready(void);
 void aic8800dc_wifi_poll(void);
+/* Non-blocking runtime TX diagnostics used by network syscalls. */
+int aic8800dc_tx_queue_depth(void);
+int aic8800dc_tx_error(void);
 
 /* One Wi-Fi network found by aic8800dc_wifi_scan(). */
 struct aic8800dc_scan_result {

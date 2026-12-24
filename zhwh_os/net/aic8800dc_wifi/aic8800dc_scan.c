@@ -140,6 +140,16 @@ static uint8_t aic8800dc_dhcp_reply[600];
 static int aic8800dc_net_send(net_device_t *dev, uint8_t *data,
                               uint32_t length);
 
+int aic8800dc_tx_queue_depth(void)
+{
+    return (int)aic8800dc_tx_count;
+}
+
+int aic8800dc_tx_error(void)
+{
+    return aic8800dc_tx_last_error;
+}
+
 /* Perform at most one completion check and one submission.  There is no wait
  * loop here: this routine is safe from the desktop's periodic receive step. */
 static void aic8800dc_tx_poll(void)

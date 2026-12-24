@@ -25,6 +25,7 @@
 // 缓冲区配置
 #define NETDEBUG_BUF_SIZE  2048    // 单条消息最大长度
 #define NETDEBUG_MSG_QUEUE_SIZE 32  // 消息队列大小
+#define NETDEBUG_FLUSH_BUDGET 2     // keep printer/TCP traffic responsive
 
 // 调试级别
 typedef enum {
@@ -247,7 +248,8 @@ static int netdebug_send_one(netdebug_msg_t *msg) {
  * @brief 刷新消息队列（发送所有挂起的消息）
  */
 static void netdebug_flush_queue(void) {
-    while (netdebug_ctx.queue_count > 0) {
+    int budget = NETDEBUG_FLUSH_BUDGET;
+    while (netdebug_ctx.queue_count > 0 && budget-- > 0) {
         netdebug_msg_t *msg = &netdebug_ctx.msg_queue[netdebug_ctx.queue_head];
         if (netdebug_send_one(msg) < 0)
             break;

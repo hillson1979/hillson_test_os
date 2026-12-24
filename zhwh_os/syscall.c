@@ -1636,7 +1636,37 @@ void syscall_dispatch(struct trapframe *tf) {
             uint16_t src_port = bound_port ? bound_port :
                 (uint16_t)(49152 + ((udp_src_port_counter++ + port) % 16384));
 
-            int ret = udp_output(dev, dst_ip, src_port, port, (uint8_t *)data, len);
+            int ret = udp_output(dev, dst_ip, src_port, port,
+                                 (uint8_t *)data, len);
+            if (ret == -EAGAIN) {
+                uint32_t retry_start;
+
+                /* int 0x80 arrives with IF clear.  Give asynchronous USB TX,
+                 * RX and ARP a short, strictly bounded chance to free a queue
+                 * slot.  Interrupts stay enabled so HID input and PIT ticks
+                 * continue; the desktop is never held in an infinite wait. */
+                __asm__ volatile("sti" ::: "memory");
+                retry_start = ticks;
+                do {
+                    net_poll_rx(dev);
+                    arp_pending_poll();
+                    ret = udp_output(dev, dst_ip, src_port, port,
+                                     (uint8_t *)data, len);
+                } while (ret == -EAGAIN &&
+                         (uint32_t)(ticks - retry_start) <
+                             (PIT_FREQUENCY / 2u));
+                __asm__ volatile("cli" ::: "memory");
+            }
+            if (ret == -EAGAIN) {
+                if (strcmp(dev->name, "wlan1") == 0)
+                    printf("[net] UDP busy: arp_pending=%d aic_tx=%d "
+                           "aic_error=%d\n", arp_pending_count(),
+                           aic8800dc_tx_queue_depth(),
+                           aic8800dc_tx_error());
+                else
+                    printf("[net] UDP busy: arp_pending=%d dev=%s\n",
+                           arp_pending_count(), dev->name);
+            }
             tf->eax = ret;
             break;
         }
