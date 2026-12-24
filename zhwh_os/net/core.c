@@ -31,16 +31,30 @@ static uint32_t arp_updated_at[ARP_TABLE_SIZE];
 #define ARP_PENDING_MAX 8
 #define ARP_PENDING_TTL_TICKS (10u * PIT_FREQUENCY)
 #define ARP_PENDING_RETRY_TICKS (1u * PIT_FREQUENCY)
+/* The active timer source does not currently advance `ticks` inside every
+ * synchronous syscall.  Keep ARP retry/expiry alive with an independent TSC
+ * deadline so a busy first Wi-Fi submission cannot strand a TCP SYN. */
+#define ARP_PENDING_RETRY_TSC_CYCLES 250000000ull
+#define ARP_PENDING_TTL_TSC_CYCLES 20000000000ull
 typedef struct {
     int used;
     net_device_t *dev;
     uint32_t next_hop;
     uint32_t queued_at;
     uint32_t last_arp_at;
+    uint64_t queued_tsc;
+    uint64_t last_arp_tsc;
     uint16_t length;
     uint8_t packet[ETH_MTU];
 } arp_pending_packet_t;
 static arp_pending_packet_t arp_pending[ARP_PENDING_MAX];
+
+static uint64_t net_read_tsc(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+}
 
 // 网络统计
 net_stats_t net_stats;
@@ -438,6 +452,9 @@ static int arp_pending_enqueue(net_device_t *dev, uint32_t next_hop,
     arp_pending[free_slot].next_hop = next_hop;
     arp_pending[free_slot].queued_at = ticks;
     arp_pending[free_slot].last_arp_at = ticks;
+    arp_pending[free_slot].queued_tsc = net_read_tsc();
+    arp_pending[free_slot].last_arp_tsc =
+        arp_pending[free_slot].queued_tsc;
     arp_pending[free_slot].length = (uint16_t)total_len;
     memcpy(arp_pending[free_slot].packet, candidate, total_len);
     printf("[arp] queued IP packet slot=%d next-hop=%d.%d.%d.%d len=%u\n",
@@ -1271,11 +1288,14 @@ uint8_t *arp_cache_lookup(uint32_t ip) {
 }
 
 void arp_pending_poll(void) {
+    uint64_t now_tsc = net_read_tsc();
     for (int i = 0; i < ARP_PENDING_MAX; ++i) {
         uint8_t *mac = NULL;
         if (!arp_pending[i].used) continue;
         if ((uint32_t)(ticks - arp_pending[i].queued_at) >=
-            ARP_PENDING_TTL_TICKS) {
+                ARP_PENDING_TTL_TICKS ||
+            (uint64_t)(now_tsc - arp_pending[i].queued_tsc) >=
+                ARP_PENDING_TTL_TSC_CYCLES) {
             printf("[arp] pending packet slot=%d expired\n", i);
             arp_pending[i].used = 0;
             continue;
@@ -1299,8 +1319,11 @@ void arp_pending_poll(void) {
                 arp_pending[i].used = 0;
             }
         } else if ((uint32_t)(ticks - arp_pending[i].last_arp_at) >=
-                   ARP_PENDING_RETRY_TICKS) {
+                       ARP_PENDING_RETRY_TICKS ||
+                   (uint64_t)(now_tsc - arp_pending[i].last_arp_tsc) >=
+                       ARP_PENDING_RETRY_TSC_CYCLES) {
             arp_pending[i].last_arp_at = ticks;
+            arp_pending[i].last_arp_tsc = now_tsc;
             arp_send_request(arp_pending[i].dev,
                              arp_pending[i].next_hop);
         }
