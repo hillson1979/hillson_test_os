@@ -234,7 +234,10 @@ int net_tcp_connect(struct net_tcp_client *client, uint32_t remote_ip,
     client->state = TCP_CLIENT_SYN_SENT;
     active_client = client;
 
-    attempt_timeout = timeout_ticks / TCP_CONNECT_ATTEMPTS;
+    /* timeout_ticks is the retransmission timeout for each SYN, not a total
+     * budget to divide between attempts.  Wi-Fi completion and the remote
+     * ACK regularly take more than one third of the caller's timeout. */
+    attempt_timeout = timeout_ticks;
     if (!attempt_timeout)
         attempt_timeout = 1;
 
@@ -276,7 +279,10 @@ int net_tcp_send(struct net_tcp_client *client, const void *data,
         client->state != TCP_CLIENT_ESTABLISHED || (!data && length) || !dev)
         return -1;
 
-    attempt_timeout = timeout_ticks / TCP_DATA_ATTEMPTS;
+    /* Give every transmission the full caller-provided ACK window.  Splitting
+     * it by the retry count caused valid delayed ACKs to arrive just after we
+     * had needlessly retransmitted the segment. */
+    attempt_timeout = timeout_ticks;
     if (!attempt_timeout)
         attempt_timeout = 1;
 
@@ -417,9 +423,13 @@ int net_tcp_client_input(void *device, uint32_t source_ip,
     acknowledge = ntohl(tcp->tcp_ack);
     payload_length = length - header_length;
 
-    netdebug_debug("[printer] TCP RX flags=0x%x seq=%u ack=%u state=%u payload=%u\n",
-                   tcp->tcp_flags, sequence, acknowledge, client->state,
-                   payload_length);
+    /* Pure ACKs are high-volume and contend with the print stream for the
+     * same Wi-Fi TX queue when mirrored over UDP.  Keep state-changing and
+     * payload-bearing packets visible. */
+    if (tcp->tcp_flags != TCP_ACK || payload_length)
+        netdebug_debug("[printer] TCP RX flags=0x%x seq=%u ack=%u state=%u payload=%u\n",
+                       tcp->tcp_flags, sequence, acknowledge, client->state,
+                       payload_length);
 
     if (tcp->tcp_flags & TCP_RST) {
         client->reset = 1;

@@ -1,5 +1,6 @@
 #include "printer_log.h"
 #include "netdebug.h"
+#include "net.h"
 
 static int printer_log_ready;
 
@@ -33,4 +34,20 @@ void printer_log_poll(void)
 void printer_log_poll_now(void)
 {
     netdebug_poll_now();
+}
+
+void printer_log_finish(void)
+{
+    net_device_t *dev = net_device_get_default();
+    int i;
+
+    /* One immediate poll sends at most one datagram.  Eight final messages
+     * cover parsed status, status-message, response summary, result and the
+     * syscall return while staying within the AIC8800DC TX queue depth. */
+    for (i = 0; i < 8; ++i) {
+        if (dev)
+            net_poll_rx(dev);
+        arp_pending_poll();
+        netdebug_poll_now();
+    }
 }

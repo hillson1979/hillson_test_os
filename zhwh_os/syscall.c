@@ -432,7 +432,7 @@ void syscall_dispatch(struct trapframe *tf) {
                              item.address, item.port, item.path);
             }
             netdebug_info("[printer] SYS_PRINTER_TEST returning rc=%d\n", result);
-            printer_log_poll();
+            printer_log_finish();
             __asm__ volatile("cli" ::: "memory");
             tf->eax = result;
             break;
@@ -473,7 +473,7 @@ void syscall_dispatch(struct trapframe *tf) {
             }
             netdebug_info("[printer] SYS_PRINTER_PRINT_TEXT returning rc=%d\n",
                           result);
-            printer_log_poll();
+            printer_log_finish();
             __asm__ volatile("cli" ::: "memory");
             tf->eax = result;
             break;

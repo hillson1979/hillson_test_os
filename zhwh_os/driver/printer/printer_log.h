@@ -15,4 +15,8 @@ void printer_log_poll(void);
 /* Immediately attempt one queued UDP line without blocking. */
 void printer_log_poll_now(void);
 
+/* Drain a bounded number of final diagnostic lines after a synchronous
+ * printer command has completed.  This never waits for network I/O. */
+void printer_log_finish(void);
+
 #endif
