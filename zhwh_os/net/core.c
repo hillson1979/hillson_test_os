@@ -948,6 +948,10 @@ int udp_output(net_device_t *dev, uint32_t dst_ip, uint16_t src_port,
 extern int net_tcp_client_input(net_device_t *dev, uint32_t src_ip,
                                 uint8_t *data, uint32_t len);
 
+/* TCP framing and state now live in net/tcp.c.  Keep the former block
+ * disabled temporarily so existing non-TCP core history remains easy to
+ * review while avoiding duplicate tcp_input/tcp_output definitions. */
+#if 0
 int tcp_input(net_device_t *dev, uint32_t src_ip, uint8_t *data, uint32_t len) {
     tcp_hdr_t *tcp = (tcp_hdr_t *)data;
 
@@ -1089,6 +1093,7 @@ int tcp_output(net_device_t *dev, uint32_t dst_ip, uint16_t src_port,
     kfree(packet);
     return ret;
 }
+#endif
 
 /**
  * @brief ARP输入处理

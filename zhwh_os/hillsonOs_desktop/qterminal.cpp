@@ -569,7 +569,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  exec <path>   - run ELF program\n");
         appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
         appendOutput("  printer scan | list | status <index> | test <index>\n");
-        appendOutput("  printer print <index> <txt-path> - print text/plain (built-in: /test.txt)\n");
+        appendOutput("  printer print <index> <txt-path> - convert text to PDF and print (built-in: /test.txt)\n");
         return;
     }
     if (cmd[0]=='p' && cmd[1]=='r' && cmd[2]=='i' && cmd[3]=='n' &&
@@ -628,13 +628,14 @@ void QTerminal::runBuiltin(const char *cmd) {
             if(n<0){appendOutput("Cannot read text file.\n");return;}
             if(total==0){appendOutput("Text file is empty.\n");return;}
             if(total>4096){appendOutput("Text file is too large; maximum is 4096 bytes.\n");return;}
-            appendOutput("Submitting text/plain file...\n");
+            appendOutput("Converting text to PDF and submitting...\n");
             int rc=printer_print_text(index,g_printerTextBuffer,total);
-            if(rc==0)appendOutput("Printer accepted the text file.\n");
+            if(rc==0)appendOutput("Printer accepted the generated PDF.\n");
             else if(rc==-10)appendOutput("TCP connection failed.\n");
             else if(rc==-11)appendOutput("Print data transmission failed.\n");
             else if(rc==-12)appendOutput("No HTTP/IPP response.\n");
-            else if(rc==-13)appendOutput("Printer rejected text/plain; check UDP IPP status.\n");
+            else if(rc==-13)appendOutput("Printer rejected the generated PDF; check UDP IPP status.\n");
+            else if(rc==-15)appendOutput("Could not generate the PDF document.\n");
             else if(rc==-20)appendOutput("IPPS requires TLS, which is not available.\n");
             else appendOutput("Invalid printer index, file length, or print failure.\n");
             return;
@@ -649,6 +650,7 @@ void QTerminal::runBuiltin(const char *cmd) {
                 else if(rc==-11)appendOutput("Print data transmission failed.\n");
                 else if(rc==-12)appendOutput("No HTTP/IPP response.\n");
                 else if(rc==-13)appendOutput("Printer rejected the IPP/PDF job.\n");
+                else if(rc==-15)appendOutput("Could not generate the PDF test page.\n");
                 else if(rc==-20)appendOutput("IPPS requires TLS, which is not available.\n");
                 else appendOutput("Invalid printer index or print failure.\n");return;}
             struct printer_discovered item;if(printer_status(index,&item)<0){appendOutput("Invalid printer index.\n");return;}
