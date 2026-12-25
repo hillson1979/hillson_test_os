@@ -6,9 +6,11 @@
 #define PWG_PREFIX_BYTES (4u + PWG_HEADER_BYTES)
 #define PWG_MAX_COLUMNS 72u
 #define PWG_MAX_LINES 80u
-#define PWG_MAX_ROW_BYTES 624u /* A4 at 600 dpi is 621 bytes wide. */
-#define PWG_ENCODED_BYTES 640u
-#define PWG_SEND_BATCH 4096u
+/* The M30w advertises PWG raster type sgray_8, not black_1.  A 600 dpi A4
+ * row is therefore one byte per pixel (4961 bytes), plus PackBits overhead. */
+#define PWG_MAX_ROW_BYTES 5000u
+#define PWG_ENCODED_BYTES 5050u
+#define PWG_SEND_BATCH 8192u
 
 struct pwg_workspace {
     uint8_t prefix[PWG_PREFIX_BYTES];
@@ -87,11 +89,12 @@ static void build_page_header(void)
     header_u32(header, 372, pwg.width);              /* cupsWidth */
     header_u32(header, 376, pwg.height);             /* cupsHeight */
     header_u32(header, 380, 0);                      /* cupsMediaType */
-    header_u32(header, 384, 1);                      /* cupsBitsPerColor */
-    header_u32(header, 388, 1);                      /* cupsBitsPerPixel */
+    header_u32(header, 384, 8);                      /* cupsBitsPerColor */
+    header_u32(header, 388, 8);                      /* cupsBitsPerPixel */
     header_u32(header, 392, pwg.row_bytes);          /* cupsBytesPerLine */
     header_u32(header, 396, 0);                      /* CUPS_ORDER_CHUNKED */
-    header_u32(header, 400, 3);                      /* CUPS_CSPACE_K */
+    /* The M30w accepts sgray_8: one 8-bit gray sample per pixel. */
+    header_u32(header, 400, 18);                     /* CUPS_CSPACE_SW/sGray */
     header_u32(header, 404, 0);                      /* cupsCompression */
     header_u32(header, 420, 1);                      /* cupsNumColors */
 
@@ -171,7 +174,8 @@ static void render_row(uint32_t y, uint8_t *row)
     uint32_t glyph_y;
     uint32_t column;
 
-    memset(row, 0, pwg.row_bytes);
+    /* sgray_8: 0xff is white and 0x00 is black. */
+    memset(row, 0xff, pwg.row_bytes);
     if (y < margin_y)
         return;
     relative_y = y - margin_y;
@@ -198,8 +202,7 @@ static void render_row(uint32_t y, uint8_t *row)
             x = margin_x + (column * 8u + glyph_x) * pwg.scale;
             for (repeat = 0; repeat < pwg.scale && x + repeat < pwg.width;
                  ++repeat)
-                row[(x + repeat) >> 3] |=
-                    (uint8_t)(0x80u >> ((x + repeat) & 7u));
+                row[x + repeat] = 0x00;
         }
     }
 }
@@ -330,7 +333,7 @@ uint32_t hp_m30w_pwg_prepare(const char *text, uint32_t text_length,
     pwg.dpi = dpi;
     pwg.width = (2100u * dpi + 127u) / 254u;
     pwg.height = (2970u * dpi + 127u) / 254u;
-    pwg.row_bytes = (pwg.width + 7u) / 8u;
+    pwg.row_bytes = pwg.width; /* one byte per pixel for sgray_8 */
     if (pwg.row_bytes > PWG_MAX_ROW_BYTES)
         return 0;
 

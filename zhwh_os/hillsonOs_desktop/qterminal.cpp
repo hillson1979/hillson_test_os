@@ -645,7 +645,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         if(test||status){const char *p=a+(test?5:7);int index=0,digits=0;while(*p>='0'&&*p<='9'){index=index*10+(*p++-'0');++digits;}
             if(!digits||*p){appendOutput("Usage: printer status <index> | printer test <index>\n");return;}
             if(test){appendOutput("Submitting PWG Raster test page...\n");int rc=printer_test(index);
-                if(rc==0)appendOutput("Printer accepted the test page.\n");
+                if(rc==0)appendOutput("Printer queued the test page.\n");
                 else if(rc==-10)appendOutput("TCP connection failed.\n");
                 else if(rc==-11)appendOutput("Print data transmission failed.\n");
                 else if(rc==-12)appendOutput("No HTTP/IPP response.\n");

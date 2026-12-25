@@ -32,7 +32,7 @@ static const char test_page_text[] =
     "Transport: IPP over TCP port 631\n"
     "Document: generated PWG Raster\n"
     "\n"
-    "If this page is readable, printer discovery, TCP, IPP and PDF output\n"
+    "If this page is readable, printer discovery, TCP, IPP and PWG Raster output\n"
     "are working correctly.\n";
 
 static uint32_t append_text(uint8_t *out, uint32_t at, const char *text)
@@ -227,6 +227,25 @@ static void log_ipp_status_message(const uint8_t *data, int length,
         value = data + at;
         at += value_length;
 
+        if (ipp_name_equals(name, name_length, "job-id") &&
+            tag == 0x21 && value_length == 4u) {
+            uint32_t job_id = ((uint32_t)value[0] << 24) |
+                              ((uint32_t)value[1] << 16) |
+                              ((uint32_t)value[2] << 8) |
+                              (uint32_t)value[3];
+            netdebug_info("[printer] IPP job-id=%u\n", job_id);
+            continue;
+        }
+        if (ipp_name_equals(name, name_length, "job-uri")) {
+            copy = value_length < sizeof(message) - 1u
+                       ? value_length : (uint16_t)sizeof(message) - 1u;
+            for (i = 0; i < copy; ++i)
+                message[i] = (value[i] >= 32u && value[i] <= 126u)
+                                 ? (char)value[i] : '?';
+            message[copy] = 0;
+            netdebug_info("[printer] IPP job-uri=%s\n", message);
+            continue;
+        }
         if (!ipp_name_equals(name, name_length, "status-message") &&
             !ipp_name_equals(name, name_length, "detailed-status-message"))
             continue;
@@ -412,7 +431,7 @@ int hp_laserjet_mfp_m30w_print_test_page_at(uint32_t ip, uint16_t port,
         netdebug_error("[printer] failed to generate PWG Raster test page\n");
         return -15;
     }
-    netdebug_info("[printer] generated PWG Raster test page %ux%u dpi=%u bytes=%u\n",
+    netdebug_info("[printer] generated PWG Raster sgray_8 test page %ux%u dpi=%u bytes=%u\n",
                   hp_m30w_pwg_width(), hp_m30w_pwg_height(),
                   hp_m30w_pwg_dpi(), raster_length);
     return hp_m30w_print_document_at(
@@ -433,7 +452,7 @@ int hp_laserjet_mfp_m30w_print_text_at(uint32_t ip, uint16_t port,
                        length);
         return -15;
     }
-    netdebug_info("[printer] converted text bytes=%u to PWG Raster %ux%u dpi=%u bytes=%u\n",
+    netdebug_info("[printer] converted text bytes=%u to PWG Raster sgray_8 %ux%u dpi=%u bytes=%u\n",
                   length, hp_m30w_pwg_width(), hp_m30w_pwg_height(),
                   hp_m30w_pwg_dpi(), raster_length);
     return hp_m30w_print_document_at(
