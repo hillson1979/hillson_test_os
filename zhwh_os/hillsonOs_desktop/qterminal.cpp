@@ -1378,8 +1378,33 @@ void QTerminal::runBuiltin(const char *cmd) {
         const char *a = cmd + 3;
         while (*a == ' ') a++;
         if (!*a) { appendOutput("Usage: cat <path>\n"); return; }
-        int fd = open(a, 0);
-        if (fd < 0) { appendOutput("Cannot open: "); appendOutput(a); appendOutput("\n"); return; }
+        /* QTerminal has no current-directory state yet.  Resolve a simple
+         * relative name against the ramfs root, matching `printer print`.
+         * SYS_OPEN returns an opaque kernel pointer in an int; a valid handle
+         * may have its sign bit set, and only -1 denotes failure. */
+        char resolvedPath[256];
+        const char *path = a;
+        if (*a != '/') {
+            int pathLength = 0;
+            while (a[pathLength] &&
+                   pathLength < (int)sizeof(resolvedPath) - 2)
+                ++pathLength;
+            if (a[pathLength]) {
+                appendOutput("Path is too long.\n");
+                return;
+            }
+            resolvedPath[0] = '/';
+            for (int i = 0; i <= pathLength; ++i)
+                resolvedPath[i + 1] = a[i];
+            path = resolvedPath;
+        }
+        int fd = open(path, O_RDONLY);
+        if (fd == -1) {
+            appendOutput("Cannot open: ");
+            appendOutput(path);
+            appendOutput("\n");
+            return;
+        }
         char cbuf[256];
         int n;
         while ((n = read(fd, cbuf, 255)) > 0) {
@@ -1387,6 +1412,8 @@ void QTerminal::runBuiltin(const char *cmd) {
             appendOutput(cbuf);
         }
         close(fd);
+        if (n < 0)
+            appendOutput("\nRead failed.\n");
         return;
     }
     appendOutput("Unknown: "); appendOutput(cmd); appendOutput("\n");

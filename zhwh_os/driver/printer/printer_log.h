@@ -2,7 +2,7 @@
 #define HILLSON_DRIVER_PRINTER_LOG_H
 
 /* Enable the printer UDP diagnostic stream.  Messages are sent to the
- * configured remote collector at 192.168.0.104:9999. */
+ * configured remote collector at 192.168.0.105:9999. */
 void printer_log_enable(void);
 
 /* Enable diagnostics and discard stale lines from the previous printer

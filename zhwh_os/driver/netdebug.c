@@ -24,7 +24,7 @@
 
 // 缓冲区配置
 #define NETDEBUG_BUF_SIZE  2048    // 单条消息最大长度
-#define NETDEBUG_MSG_QUEUE_SIZE 32  // 消息队列大小
+#define NETDEBUG_MSG_QUEUE_SIZE 128 // 环形日志队列大小
 #define NETDEBUG_FLUSH_BUDGET 1     // never burst diagnostics into the data TX queue
 #define NETDEBUG_FLUSH_INTERVAL ((PIT_FREQUENCY / 20u) ? \
                                  (PIT_FREQUENCY / 20u) : 1u)
@@ -169,10 +169,15 @@ static int netdebug_enqueue(int level, const char *message, uint32_t len) {
         return -1;
     }
 
-    // 检查队列是否已满
+    /* Keep the newest diagnostics.  Printer raster transmission can produce
+     * logs faster than the Wi-Fi TX queue can send UDP packets; when this
+     * ring is full, evict the oldest entry instead of rejecting all new
+     * state/error messages until the backlog drains. */
     if (netdebug_ctx.queue_count >= NETDEBUG_MSG_QUEUE_SIZE) {
         netdebug_ctx.total_dropped++;
-        return -1;
+        netdebug_ctx.queue_head =
+            (netdebug_ctx.queue_head + 1) % NETDEBUG_MSG_QUEUE_SIZE;
+        netdebug_ctx.queue_count--;
     }
 
     // 添加消息到队列

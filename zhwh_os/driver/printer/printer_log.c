@@ -12,7 +12,7 @@ void printer_log_enable(void)
     }
 
     /* Reassert the destination and enabled state for every printer command. */
-    /* User-configured remote log collector: 192.168.0.104:9999. */
+    /* User-configured remote log collector: 192.168.0.105:9999. */
     netdebug_set_dest(0xC0A80069u, 9999);
     /* netdebug accepts messages whose numeric level is >= min_level.
      * ERROR is zero, so this setting keeps ERROR/WARN/INFO/DEBUG visible. */
