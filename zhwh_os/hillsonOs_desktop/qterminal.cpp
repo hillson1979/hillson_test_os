@@ -569,7 +569,7 @@ void QTerminal::runBuiltin(const char *cmd) {
         appendOutput("  exec <path>   - run ELF program\n");
         appendOutput("  exec log save - save this terminal's exec output to /usb/EXEC.log\n");
         appendOutput("  printer scan | list | status <index> | test <index>\n");
-        appendOutput("  printer print <index> <txt-path> - convert text to PDF and print (built-in: /test.txt)\n");
+        appendOutput("  printer print <index> <txt-path> - render text as PWG Raster (built-in: /test.txt)\n");
         return;
     }
     if (cmd[0]=='p' && cmd[1]=='r' && cmd[2]=='i' && cmd[3]=='n' &&
@@ -628,14 +628,14 @@ void QTerminal::runBuiltin(const char *cmd) {
             if(n<0){appendOutput("Cannot read text file.\n");return;}
             if(total==0){appendOutput("Text file is empty.\n");return;}
             if(total>4096){appendOutput("Text file is too large; maximum is 4096 bytes.\n");return;}
-            appendOutput("Converting text to PDF and submitting...\n");
+            appendOutput("Rendering text as PWG Raster and submitting...\n");
             int rc=printer_print_text(index,g_printerTextBuffer,total);
-            if(rc==0)appendOutput("Printer accepted the generated PDF.\n");
+            if(rc==0)appendOutput("Printer accepted the PWG Raster document.\n");
             else if(rc==-10)appendOutput("TCP connection failed.\n");
             else if(rc==-11)appendOutput("Print data transmission failed.\n");
             else if(rc==-12)appendOutput("No HTTP/IPP response.\n");
-            else if(rc==-13)appendOutput("Printer rejected the generated PDF; check UDP IPP status.\n");
-            else if(rc==-15)appendOutput("Could not generate the PDF document.\n");
+            else if(rc==-13)appendOutput("Printer rejected the PWG Raster job; check UDP IPP status.\n");
+            else if(rc==-15)appendOutput("Could not generate the PWG Raster document.\n");
             else if(rc==-20)appendOutput("IPPS requires TLS, which is not available.\n");
             else appendOutput("Invalid printer index, file length, or print failure.\n");
             return;
@@ -644,13 +644,13 @@ void QTerminal::runBuiltin(const char *cmd) {
         bool status=a[0]=='s'&&a[1]=='t'&&a[2]=='a'&&a[3]=='t'&&a[4]=='u'&&a[5]=='s'&&a[6]==' ';
         if(test||status){const char *p=a+(test?5:7);int index=0,digits=0;while(*p>='0'&&*p<='9'){index=index*10+(*p++-'0');++digits;}
             if(!digits||*p){appendOutput("Usage: printer status <index> | printer test <index>\n");return;}
-            if(test){appendOutput("Submitting PDF test page...\n");int rc=printer_test(index);
+            if(test){appendOutput("Submitting PWG Raster test page...\n");int rc=printer_test(index);
                 if(rc==0)appendOutput("Printer accepted the test page.\n");
                 else if(rc==-10)appendOutput("TCP connection failed.\n");
                 else if(rc==-11)appendOutput("Print data transmission failed.\n");
                 else if(rc==-12)appendOutput("No HTTP/IPP response.\n");
-                else if(rc==-13)appendOutput("Printer rejected the IPP/PDF job.\n");
-                else if(rc==-15)appendOutput("Could not generate the PDF test page.\n");
+                else if(rc==-13)appendOutput("Printer rejected the IPP/PWG Raster job.\n");
+                else if(rc==-15)appendOutput("Could not generate the PWG Raster test page.\n");
                 else if(rc==-20)appendOutput("IPPS requires TLS, which is not available.\n");
                 else appendOutput("Invalid printer index or print failure.\n");return;}
             struct printer_discovered item;if(printer_status(index,&item)<0){appendOutput("Invalid printer index.\n");return;}

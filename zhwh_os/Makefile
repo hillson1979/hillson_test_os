@@ -38,6 +38,7 @@ C_SOURCES += driver/printer/printer_log.c  # printer diagnostics over UDP :9999
 C_SOURCES += driver/printer/discovery.c  # mDNS/DNS-SD printer discovery
 C_SOURCES += driver/printer/hp_laserjet_mfp_m30w/hp_laserjet_mfp_m30w.c  # HP M30w 型号驱动
 C_SOURCES += driver/printer/hp_laserjet_mfp_m30w/hp_m30w_ipp.c  # HP M30w IPP transport/test page
+C_SOURCES += driver/printer/hp_laserjet_mfp_m30w/hp_m30w_pwg.c  # HP M30w PWG Raster encoder
 C_SOURCES += driver/usb/usb_hcd.c  # USB HCD
 C_SOURCES += driver/usb/usb_ehci.c # EHCI driver
 C_SOURCES += driver/usb/usb_log.c  # USB debug log
